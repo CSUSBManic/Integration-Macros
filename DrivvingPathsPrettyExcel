@@ -1,0 +1,1161 @@
+Option Explicit
+
+'Version 3: adds a Home page, one tab per traced task and a flag chart
+
+'================ SETTINGS ================
+Private Const PUID_FIELD As String = "Text15"    'field holding the PUID
+Private Const NUM_PATHS As Long = 3              '3 = Primary, Secondary, Tertiary
+Private Const SKIP_COMPLETED As Boolean = True   'do not trace back through completed tasks
+Private Const FLAG_NAME_CHARS As Long = 0        'task-name characters on each flag (0 = PUID and date only)
+'==========================================
+
+Private Type TProj
+    Prj As Project
+    Cal As Object
+    PKey As String
+    Name As String
+    NameIdx As Object
+End Type
+
+Private Type TNode
+    Tsk As Task
+    Cal As Object
+    PIdx As Long
+    UID As Long
+    Start As Date
+    Finish As Date
+    EffStart As Date
+    Dur As Double
+    Done As Boolean
+    Skip As Boolean          'summary, inactive or undated: never traced
+    Expanded As Boolean      'True once its predecessor links have been read
+    FirstLink As Long
+    Seen As Long             'trace in which Best and Via were last set
+    Closed As Long           'trace in which the task was placed on a path
+    Best As Double
+    Via As Long
+    Full As Boolean          'True once the report fields below have been read
+    PUID As String
+    Name As String
+    ID As Long
+    Slack As Double
+    Pct As Long
+    Crit As Boolean
+    Con As String
+    ConDate As Variant
+End Type
+
+Private Type TLink
+    Pred As Long
+    Succ As Long
+    Gap As Double
+    Txt As String
+    Note As String
+    NextLink As Long
+End Type
+
+Private Pr() As TProj, mP As Long
+Private Nd() As TNode, mN As Long
+Private Lk() As TLink, mL As Long
+Private mTgt() As Long, mTgtId() As String, mT As Long
+Private mWant As Object, mProjIdx As Object, mKey As Object, mGhost As Object, mApp As Object
+Private mFld As Long, mMinPerDay As Double, mSep As String
+Private mSkippedPred As Long, mUnresolved As Long, mByName As Long, mDupes As Long, mNoDates As Long
+Private mUnresolvedEx As String, mNotLoaded As String
+Private hK() As Double, hN() As Long, hCnt As Long
+'Home page, tabs and chart
+Private mHome() As Variant, mFin() As Double, mLbl() As String, mSheet() As String
+Private mTabs As Object, mTabSecs As Double, mMaster As String
+
+Public Sub ExportDrivingPaths()
+    Dim raw As String, stage As String, missing As String, unusable As String, chartMsg As String
+    Dim sel As Tasks, t As Task
+    Dim xl As Object, wb As Object, wsHome As Object, wsAll As Object, wsLog As Object
+    Dim i As Long, r As Long, tgtNo As Long, nOK As Long, lg As Long
+    Dim t0 As Single, t1 As Single, t2 As Single, t3 As Single, t4 As Single
+
+    raw = InputBox("Target PUIDs, separated by commas." & vbCrLf & vbCrLf & _
+                   "Leave blank to use the rows selected in the view." & vbCrLf & _
+                   "Type CLIP to use a list copied from Excel.", "Driving paths to Excel")
+    If StrPtr(raw) = 0 Then Exit Sub                 'Cancel was pressed
+
+    On Error GoTo Fail
+    stage = "reading the target list"
+    Set mApp = Application
+    mFld = FieldNameToFieldConstant(PUID_FIELD, pjTask)
+    Set mWant = CreateObject("Scripting.Dictionary"): mWant.CompareMode = vbTextCompare
+    mT = 0: ReDim mTgt(1 To 64): ReDim mTgtId(1 To 64)
+
+    raw = Trim$(raw)
+    If Len(raw) = 0 Then                             'use the selected rows
+        On Error Resume Next
+        Set sel = ActiveSelection.Tasks
+        On Error GoTo Fail
+        If Not sel Is Nothing Then
+            For Each t In sel
+                If Not t Is Nothing Then AddTarget t.GetField(mFld)
+            Next t
+        End If
+        If mT > 0 Then
+            If MsgBox("Trace to the " & mT & " PUID(s) on the selected rows?", _
+                      vbOKCancel + vbQuestion) <> vbOK Then GoTo CleanUp
+        End If
+    ElseIf StrComp(raw, "CLIP", vbTextCompare) = 0 Then
+        AddTargetList ClipText()
+    Else
+        AddTargetList raw
+    End If
+    If mT = 0 Then
+        MsgBox "No PUIDs found to trace.", vbExclamation
+        GoTo CleanUp
+    End If
+
+    stage = "setting up"
+    t0 = Timer
+    Set mProjIdx = CreateObject("Scripting.Dictionary")
+    Set mKey = CreateObject("Scripting.Dictionary")
+    Set mGhost = CreateObject("Scripting.Dictionary")
+    Set mTabs = CreateObject("Scripting.Dictionary"): mTabs.CompareMode = vbTextCompare
+    mTabs.Add "Home", True: mTabs.Add "Paths", True: mTabs.Add "Log", True: mTabs.Add "History", True
+    mP = 0: mN = 0: mL = 0: mTabSecs = 0
+    mSkippedPred = 0: mUnresolved = 0: mByName = 0: mDupes = 0: mNoDates = 0
+    mUnresolvedEx = "": mNotLoaded = ""
+    ReDim Pr(1 To 32): ReDim Nd(1 To 2048): ReDim Lk(1 To 4096)
+    ReDim hK(1 To 1024): ReDim hN(1 To 1024)
+    mMinPerDay = ActiveProject.HoursPerDay * 60
+    mMaster = ActiveProject.Name
+    mSep = ","
+    On Error Resume Next
+    mSep = mApp.ListSeparator
+    OutlineShowAllTasks                      'expands, and so loads, every inserted project
+    On Error GoTo Fail
+    Application.ScreenUpdating = False
+
+    stage = "finding the targets"
+    ScanProject ActiveProject
+    t1 = Timer
+
+    stage = "starting Excel"
+    Set xl = CreateObject("Excel.Application")
+    Set wb = xl.Workbooks.Add
+    xl.DisplayAlerts = False
+    For i = wb.Worksheets.Count To 2 Step -1         'older Excel starts with three sheets
+        wb.Worksheets(i).Delete
+    Next i
+    xl.DisplayAlerts = True
+    Set wsHome = wb.Worksheets(1)
+    wsHome.Name = "Home"
+    Set wsAll = wb.Worksheets.Add(After:=wsHome)
+    wsAll.Name = "Paths"
+    Set wsLog = wb.Worksheets.Add(After:=wsAll)
+    wsLog.Name = "Log"
+    wsAll.Range("A1").Resize(1, 23).Value = Array("Target #", "Target PUID", "Target Name", _
+        "Path #", "Path", "Float to Target (d)", "PUID", "Project", "ID", "UID", "Task Name", _
+        "Dur (d)", "Start", "Finish", "% Comp", "Total Slack (d)", "Critical", "Constraint", _
+        "Constraint Date", "Drives PUID", "Link", "Link Float (d)", "Note")
+    wsAll.Columns(2).NumberFormat = "@"
+    wsAll.Columns(7).NumberFormat = "@"
+    wsAll.Columns(20).NumberFormat = "@"
+    r = 2
+    t2 = Timer
+
+    stage = "tracing paths"
+    For i = 1 To mT
+        If mTgt(i) = 0 Then
+            missing = missing & mTgtId(i) & "  "
+        ElseIf Nd(mTgt(i)).Skip Then
+            unusable = unusable & mTgtId(i) & "  "
+        Else
+            nOK = nOK + 1
+        End If
+    Next i
+    If nOK > 0 Then
+        ReDim mHome(1 To nOK, 1 To 10)
+        ReDim mFin(1 To nOK): ReDim mLbl(1 To nOK): ReDim mSheet(1 To nOK)
+    End If
+    For i = 1 To mT
+        If mTgt(i) <> 0 Then
+            If Not Nd(mTgt(i)).Skip Then
+                tgtNo = tgtNo + 1
+                ShowStatus "Tracing " & mTgtId(i) & " (" & tgtNo & " of " & nOK & ")"
+                Trace mTgt(i), tgtNo, wb, wsAll, r
+            End If
+        End If
+    Next i
+    t3 = Timer
+
+    stage = "building the Home page"
+    chartMsg = BuildHome(wsHome, wsLog, tgtNo)
+    t4 = Timer
+
+    stage = "formatting Excel"
+    If r > 2 Then
+        wsAll.Range("M:N").NumberFormat = "dd-mmm-yy"
+        wsAll.Range("S:S").NumberFormat = "dd-mmm-yy"
+        wsAll.Range("A1").CurrentRegion.Sort Key1:=wsAll.Range("A1"), Order1:=1, _
+            Key2:=wsAll.Range("D1"), Order2:=1, Key3:=wsAll.Range("M1"), Order3:=1, Header:=1
+        wsAll.Range("A1").CurrentRegion.AutoFilter
+    End If
+    StyleHeader wsAll.Range("A1").Resize(1, 23)
+    wsAll.Columns("A:W").AutoFit
+    FreezeBelow wsAll, 1
+
+    LogLine wsLog, lg, "Seconds: load files and find targets", Secs(t0, t1)
+    LogLine wsLog, lg, "Seconds: start Excel", Secs(t1, t2)
+    LogLine wsLog, lg, "Seconds: trace paths", Round(Lapse(t2, t3) - mTabSecs, 1)
+    LogLine wsLog, lg, "Seconds: Home page, task tabs and flag chart", Round(mTabSecs + Lapse(t3, t4), 1)
+    LogLine wsLog, lg, "Seconds: total", Secs(t0, Timer)
+    LogLine wsLog, lg, "Flag chart", IIf(Len(chartMsg) = 0, "Drawn", chartMsg)
+    LogLine wsLog, lg, "Projects read", mP
+    LogLine wsLog, lg, "Targets traced", tgtNo
+    LogLine wsLog, lg, "Tasks examined", mN
+    LogLine wsLog, lg, "Links examined", mL
+    LogLine wsLog, lg, "Target PUIDs not found", missing
+    LogLine wsLog, lg, "Target PUIDs on a summary or inactive task (not traced)", unusable
+    LogLine wsLog, lg, "Target PUIDs found more than once (first one used)", mDupes
+    LogLine wsLog, lg, "Subprojects that could not be read", mNotLoaded
+    LogLine wsLog, lg, "Cross-project links NOT resolved", mUnresolved
+    LogLine wsLog, lg, "   first example", mUnresolvedEx
+    LogLine wsLog, lg, "Cross-project links matched by task name only", mByName
+    LogLine wsLog, lg, "Links ignored (predecessor is a summary or inactive task)", mSkippedPred
+    LogLine wsLog, lg, "Tasks ignored (no valid dates)", mNoDates
+    wsLog.Columns("A:F").AutoFit
+    ShowHome wsHome
+    xl.Visible = True
+
+    MsgBox tgtNo & " target(s) traced, " & (r - 2) & " rows written in " & _
+        Secs(t0, Timer) & " seconds." & _
+        IIf(mUnresolved > 0, vbCrLf & mUnresolved & _
+        " cross-project links could not be resolved - see the Log sheet.", "") & _
+        IIf(Len(chartMsg) > 0, vbCrLf & "The flag chart was not drawn - see the Log sheet.", ""), _
+        vbInformation
+
+CleanUp:
+    On Error Resume Next
+    ShowStatus ""
+    Application.ScreenUpdating = True
+    If Not xl Is Nothing Then
+        xl.DisplayAlerts = True
+        xl.Visible = True
+    End If
+    Erase Pr: Erase Nd: Erase Lk
+    Erase mHome: Erase mFin: Erase mLbl: Erase mSheet
+    Set mWant = Nothing: Set mProjIdx = Nothing: Set mKey = Nothing: Set mGhost = Nothing
+    Set mTabs = Nothing
+    Exit Sub
+Fail:
+    MsgBox "Stopped while " & stage & ": " & Err.Description, vbExclamation
+    Resume CleanUp
+End Sub
+
+'---------- target list ----------
+Private Sub AddTargetList(ByVal txt As String)
+    Dim parts() As String, i As Long
+    txt = Replace(Replace(Replace(Replace(txt, vbCr, ","), vbLf, ","), vbTab, ","), ";", ",")
+    parts = Split(txt, ",")
+    For i = LBound(parts) To UBound(parts)
+        AddTarget parts(i)
+    Next i
+End Sub
+
+Private Sub AddTarget(ByVal p As String)
+    p = Trim$(p)
+    If Len(p) = 0 Then Exit Sub
+    If mWant.Exists(p) Then Exit Sub
+    mT = mT + 1
+    If mT > UBound(mTgt) Then
+        ReDim Preserve mTgt(1 To mT * 2)
+        ReDim Preserve mTgtId(1 To mT * 2)
+    End If
+    mTgtId(mT) = p
+    mWant.Add p, mT
+End Sub
+
+Private Function ClipText() As String
+    Dim o As Object, s As String
+    On Error Resume Next
+    Set o = CreateObject("htmlfile")
+    s = o.ParentWindow.ClipboardData.GetData("text")
+    If Len(s) = 0 Then
+        Set o = CreateObject("new:{1C3B4210-F441-11CE-B9EA-00AA006042D4}")
+        o.GetFromClipboard
+        s = o.GetText
+    End If
+    ClipText = s
+End Function
+
+'---------- register every project and find the target tasks (one field per task) ----------
+Private Sub ScanProject(proj As Project)
+    Dim t As Task, sp As Subproject, src As Project
+    Dim pk As String, s As String, pj As Long, slot As Long
+
+    pk = ProjKey(proj.Name)
+    If mProjIdx.Exists(pk) Then Exit Sub
+    mP = mP + 1
+    If mP > UBound(Pr) Then ReDim Preserve Pr(1 To mP * 2)
+    pj = mP
+    Set Pr(pj).Prj = proj
+    Set Pr(pj).Cal = proj.Calendar
+    Pr(pj).PKey = pk
+    Pr(pj).Name = proj.Name
+    mProjIdx.Add pk, pj
+    ShowStatus "Finding targets: " & proj.Name
+
+    For Each t In proj.Tasks
+        If Not t Is Nothing Then
+            s = t.GetField(mFld)
+            If Len(s) > 0 Then
+                s = Trim$(s)
+                If mWant.Exists(s) Then
+                    If Not t.ExternalTask Then
+                        slot = mWant(s)
+                        If mTgt(slot) = 0 Then
+                            mTgt(slot) = GetNode(t, pj, t.UniqueID)
+                        Else
+                            mDupes = mDupes + 1
+                        End If
+                    End If
+                End If
+            End If
+        End If
+    Next t
+
+    For Each sp In proj.Subprojects
+        Set src = Nothing
+        On Error Resume Next
+        Set src = sp.SourceProject
+        On Error GoTo 0
+        If src Is Nothing Then
+            mNotLoaded = mNotLoaded & sp.Path & "; "
+        Else
+            ScanProject src
+        End If
+    Next sp
+End Sub
+
+'---------- create (or find) the record for one task ----------
+Private Function GetNode(t As Task, ByVal pj As Long, ByVal uid As Long) As Long
+    Dim k As String, vS As Variant, vF As Variant, vR As Variant
+
+    k = Pr(pj).PKey & "|" & uid
+    If mKey.Exists(k) Then GetNode = mKey(k): Exit Function
+
+    mN = mN + 1
+    If mN > UBound(Nd) Then ReDim Preserve Nd(1 To UBound(Nd) * 2)
+    With Nd(mN)
+        Set .Tsk = t
+        .PIdx = pj
+        .UID = uid
+        If t.Summary Then
+            .Skip = True
+        ElseIf Not t.Active Then
+            .Skip = True
+        Else
+            vS = t.Start: vF = t.Finish
+            If IsDate(vS) And IsDate(vF) Then
+                .Start = CDate(vS): .Finish = CDate(vF): .EffStart = .Start
+                .Done = IsDate(t.ActualFinish)
+                If Not .Done Then           'in-progress task: logic acts on the remaining part
+                    If IsDate(t.ActualStart) Then
+                        vR = t.Resume
+                        If IsDate(vR) Then .EffStart = CDate(vR)
+                    End If
+                End If
+                .Dur = Num(t.Duration)
+            Else
+                .Skip = True
+                mNoDates = mNoDates + 1
+            End If
+        End If
+    End With
+    mKey.Add k, mN
+    GetNode = mN
+End Function
+
+'Read the report-only fields, once, for a task that reaches the output
+Private Sub Fill(ByVal u As Long)
+    Dim t As Task
+    If Nd(u).Full Then Exit Sub
+    Set t = Nd(u).Tsk
+    On Error Resume Next
+    With Nd(u)
+        .Full = True
+        .PUID = Trim$(t.GetField(mFld))
+        .Name = t.Name
+        .ID = t.ID
+        .Slack = Num(t.TotalSlack)
+        .Pct = CLng(Num(t.PercentComplete))
+        .Crit = t.Critical
+        .Con = ConName(t.ConstraintType)
+        .ConDate = t.ConstraintDate
+    End With
+End Sub
+
+Private Function TaskCal(t As Task, prjCal As Object) As Object
+    Dim o As Object, c As Object, nm As String
+    nm = t.Calendar
+    If Len(nm) > 0 And StrComp(nm, "None", vbTextCompare) <> 0 Then
+        Set o = t
+        On Error Resume Next
+        Set c = o.CalendarObject
+        On Error GoTo 0
+    End If
+    If c Is Nothing Then Set c = prjCal
+    Set TaskCal = c
+End Function
+
+'---------- read the predecessors of one task, the first time a path reaches it ----------
+Private Sub Expand(ByVal u As Long)
+    Dim t As Task, p As Task, dep As TaskDependency
+    Dim cU As Collection, cI As Collection, used As Object
+    Dim pj As Long, myUID As Long, pu As Long, v As Long
+    Dim pk As String, k As String
+
+    Nd(u).Expanded = True
+    Set t = Nd(u).Tsk
+    pj = Nd(u).PIdx
+    myUID = Nd(u).UID
+    pk = Pr(pj).PKey & "|"
+    Set Nd(u).Cal = TaskCal(t, Pr(pj).Cal)
+
+    For Each dep In t.TaskDependencies
+        Set p = dep.From
+        pu = p.UniqueID
+        If pu <> myUID Then                           'this task is the successor
+            k = pk & pu
+            If mKey.Exists(k) Then
+                v = mKey(k)
+            ElseIf mGhost.Exists(k) Then
+                v = mGhost(k)
+            ElseIf p.ExternalTask Then                'predecessor lives in another file
+                If used Is Nothing Then Set used = CreateObject("Scripting.Dictionary")
+                v = ResolveGhost(p, dep, t, cU, cI, used)
+                mGhost.Add k, v
+            Else
+                v = GetNode(p, pj, pu)
+            End If
+
+            If v = 0 Then
+                mUnresolved = mUnresolved + 1
+                If Len(mUnresolvedEx) = 0 Then mUnresolvedEx = Pr(pj).Name & ", ID " & t.ID & _
+                    ": predecessor '" & p.Name & "'"
+            ElseIf Nd(v).Skip Then
+                mSkippedPred = mSkippedPred + 1
+            ElseIf SKIP_COMPLETED And Nd(v).Done Then
+                'completed predecessor: not traced
+            Else
+                AddLink v, u, dep
+            End If
+        End If
+    Next dep
+End Sub
+
+'Find the real task behind an external-predecessor placeholder
+Private Function ResolveGhost(g As Task, dep As TaskDependency, succ As Task, _
+                              cU As Collection, cI As Collection, used As Object) As Long
+    Dim gName As String, gS As Variant, gF As Variant, path As String
+    Dim pj As Long, best As Long
+
+    gName = g.Name: gS = g.Start: gF = g.Finish
+    On Error Resume Next
+    path = dep.Path
+    On Error GoTo 0
+    pj = ProjIndex(ExtKey(path))
+
+    If cU Is Nothing Then Set cU = ExternalCandidates(succ.UniqueIDPredecessors, True)
+    best = BestMatch(cU, used, pj, gName, gS, gF)               '1) file\UID text
+    If best = 0 Then
+        If cI Is Nothing Then Set cI = ExternalCandidates(succ.Predecessors, False)
+        best = BestMatch(cI, used, pj, gName, gS, gF)           '2) file\ID text
+    End If
+    If best = 0 And pj > 0 Then                                 '3) same file + same name
+        best = NodeByName(pj, gName)
+        If best > 0 Then mByName = mByName + 1
+    End If
+    If best > 0 Then used(best) = True
+    ResolveGhost = best
+End Function
+
+'Best unused candidate whose name or dates agree with the placeholder
+Private Function BestMatch(cands As Collection, used As Object, ByVal pj As Long, _
+                           ByVal gName As String, gS As Variant, gF As Variant) As Long
+    Dim c As Variant, n As Long, sc As Long, bestSc As Long
+    For Each c In cands
+        n = CLng(c)
+        If Not used.Exists(n) Then
+            sc = Score(n, gName, gS, gF)
+            If sc >= 2 Then
+                If Nd(n).PIdx = pj Then sc = sc + 4
+                If sc > bestSc Then bestSc = sc: BestMatch = n
+            End If
+        End If
+    Next c
+End Function
+
+Private Function Score(ByVal c As Long, ByVal gName As String, gS As Variant, gF As Variant) As Long
+    Fill c
+    If StrComp(Trim$(Nd(c).Name), Trim$(gName), vbTextCompare) = 0 Then Score = 2
+    If Not Nd(c).Skip Then
+        If IsDate(gS) Then If Abs(Nd(c).Start - CDate(gS)) < 0.001 Then Score = Score + 1
+        If IsDate(gF) Then If Abs(Nd(c).Finish - CDate(gF)) < 0.001 Then Score = Score + 1
+    End If
+End Function
+
+'Pull "...\file.mpp\123" entries out of a predecessor list (123 = Unique ID or ID)
+Private Function ExternalCandidates(ByVal txt As String, ByVal byUID As Boolean) As Collection
+    Dim parts() As String, tok As String, num As String
+    Dim i As Long, j As Long, p1 As Long, p2 As Long, pj As Long, n As Long, c As Long
+    Dim col As New Collection
+
+    parts = Split(txt, mSep)
+    For i = LBound(parts) To UBound(parts)
+        tok = parts(i)
+        p2 = InStrRev(tok, "\")
+        If p2 > 1 Then
+            p1 = InStrRev(tok, "\", p2 - 1)
+            pj = ProjIndex(ProjKey(Mid$(tok, p1 + 1, p2 - p1 - 1)))
+            num = ""
+            For j = p2 + 1 To Len(tok)
+                If Mid$(tok, j, 1) Like "#" Then num = num & Mid$(tok, j, 1) Else Exit For
+            Next j
+            If pj > 0 And Len(num) > 0 And Len(num) < 10 Then
+                n = CLng(num)
+                If byUID Then
+                    c = NodeByUID(pj, n)
+                    If c = 0 Then c = NodeByUID(pj, n Mod 4194304)
+                Else
+                    c = NodeByID(pj, n)
+                End If
+                If c > 0 Then col.Add c
+            End If
+        End If
+    Next i
+    Set ExternalCandidates = col
+End Function
+
+Private Function NodeByUID(ByVal pj As Long, ByVal uid As Long) As Long
+    Dim t As Task, k As String
+    k = Pr(pj).PKey & "|" & uid
+    If mKey.Exists(k) Then NodeByUID = mKey(k): Exit Function
+    On Error Resume Next
+    Set t = Pr(pj).Prj.Tasks.UniqueID(uid)
+    On Error GoTo 0
+    If t Is Nothing Then Exit Function
+    If Not t.ExternalTask Then NodeByUID = GetNode(t, pj, uid)
+End Function
+
+Private Function NodeByID(ByVal pj As Long, ByVal id As Long) As Long
+    Dim t As Task
+    On Error Resume Next
+    Set t = Pr(pj).Prj.Tasks(id)
+    On Error GoTo 0
+    If t Is Nothing Then Exit Function
+    If Not t.ExternalTask Then NodeByID = GetNode(t, pj, t.UniqueID)
+End Function
+
+Private Function NodeByName(ByVal pj As Long, ByVal nm As String) As Long
+    Dim t As Task, d As Object, s As String
+    If Pr(pj).NameIdx Is Nothing Then
+        Set d = CreateObject("Scripting.Dictionary"): d.CompareMode = vbTextCompare
+        For Each t In Pr(pj).Prj.Tasks
+            If Not t Is Nothing Then
+                If Not t.ExternalTask Then
+                    s = Trim$(t.Name)
+                    If Not d.Exists(s) Then d.Add s, t.UniqueID
+                End If
+            End If
+        Next t
+        Set Pr(pj).NameIdx = d
+    End If
+    Set d = Pr(pj).NameIdx
+    nm = Trim$(nm)
+    If d.Exists(nm) Then NodeByName = NodeByUID(pj, CLng(d(nm)))
+End Function
+
+Private Function ProjIndex(ByVal pk As String) As Long
+    If mProjIdx.Exists(pk) Then ProjIndex = mProjIdx(pk)
+End Function
+
+Private Function ProjKey(ByVal nm As String) As String
+    Dim p As Long
+    p = InStrRev(nm, "\")
+    If p > 0 Then nm = Mid$(nm, p + 1)
+    nm = LCase$(Trim$(nm))
+    If Right$(nm, 4) = ".mpp" Then nm = Left$(nm, Len(nm) - 4)
+    ProjKey = nm
+End Function
+
+Private Function ExtKey(ByVal path As String) As String
+    Dim p As Long
+    p = InStrRev(path, "\")
+    If p > 0 Then If IsNumeric(Mid$(path, p + 1)) Then path = Left$(path, p - 1)
+    ExtKey = ProjKey(path)
+End Function
+
+'---------- measure one link ----------
+Private Sub AddLink(ByVal pIdx As Long, ByVal sIdx As Long, dep As TaskDependency)
+    Dim dP As Date, dS As Date, gap As Double, lagV As Double, lagRaw As Variant
+    Dim tp As String, lagTxt As String
+
+    lagRaw = dep.Lag
+    If IsNumeric(lagRaw) Then lagV = CDbl(lagRaw) Else lagV = Val(CStr(lagRaw))
+
+    Select Case dep.Type
+        Case pjFinishToStart:  tp = "FS": dP = Nd(pIdx).Finish: dS = Nd(sIdx).EffStart
+        Case pjStartToStart:   tp = "SS": dP = Nd(pIdx).Start:  dS = Nd(sIdx).EffStart
+        Case pjFinishToFinish: tp = "FF": dP = Nd(pIdx).Finish: dS = Nd(sIdx).Finish
+        Case Else:             tp = "SF": dP = Nd(pIdx).Start:  dS = Nd(sIdx).Finish
+    End Select
+
+    If lagV = 0 Then
+        gap = WorkDiff(dP, dS, Nd(sIdx).Cal)
+    Else
+        Select Case dep.LagType
+            Case 19, 51                                   '% of predecessor duration
+                gap = WorkDiff(dP, dS, Nd(sIdx).Cal) - Nd(pIdx).Dur * lagV / 100
+                lagTxt = Signed(lagV) & "%"
+            Case 20, 52                                   'elapsed %
+                gap = WorkDiff(dP + (Nd(pIdx).Finish - Nd(pIdx).Start) * lagV / 100, dS, Nd(sIdx).Cal)
+                lagTxt = Signed(lagV) & "e%"
+            Case 4, 6, 8, 10, 12, 36, 38, 40, 42, 44      'elapsed time
+                gap = WorkDiff(dP + lagV / 1440, dS, Nd(sIdx).Cal)
+                lagTxt = Signed(lagV / 1440) & "ed"
+            Case Else                                     'working time (minutes)
+                gap = WorkDiff(dP, dS, Nd(sIdx).Cal) - lagV
+                lagTxt = Signed(lagV / mMinPerDay) & "d"
+        End Select
+    End If
+
+    mL = mL + 1
+    If mL > UBound(Lk) Then ReDim Preserve Lk(1 To UBound(Lk) * 2)
+    With Lk(mL)
+        .Pred = pIdx: .Succ = sIdx
+        .Txt = tp & lagTxt
+        If gap < -0.5 Then .Note = "Logic not satisfied by " & Round(-gap / mMinPerDay, 2) & "d"
+        If gap < 0 Then gap = 0
+        .Gap = gap
+        .NextLink = Nd(sIdx).FirstLink
+    End With
+    Nd(sIdx).FirstLink = mL
+End Sub
+
+'Working minutes from d1 to d2 in the given calendar (negative if d2 is earlier)
+Private Function WorkDiff(ByVal d1 As Date, ByVal d2 As Date, cal As Object) As Double
+    If d2 > d1 Then
+        WorkDiff = Application.DateDifference(d1, d2, cal)
+    ElseIf d2 < d1 Then
+        WorkDiff = -Application.DateDifference(d2, d1, cal)
+    End If
+End Function
+
+'---------- trace back from one target; write its rows, its tab and its Home-page entry ----------
+Private Sub Trace(ByVal tgt As Long, ByVal tNo As Long, wb As Object, wsAll As Object, ByRef r As Long)
+    Dim res() As Long, bnd() As Long, cnt() As Long, out() As Variant
+    Dim d As Double, cand As Double, lastD As Double, tA As Single
+    Dim u As Long, v As Long, k As Long, band As Long, rc As Long, i As Long, first As Long
+
+    ReDim res(1 To 256): ReDim bnd(1 To 256): ReDim cnt(1 To NUM_PATHS)
+    hCnt = 0
+    lastD = -1
+    Nd(tgt).Seen = tNo: Nd(tgt).Best = 0: Nd(tgt).Via = 0
+    HeapPush 0, tgt
+
+    Do While hCnt > 0
+        HeapPop d, u
+        If Nd(u).Closed <> tNo Then
+            If d > lastD + 0.5 Then                 'a new float value = the next path
+                band = band + 1
+                If band > NUM_PATHS Then Exit Do
+                lastD = d
+            End If
+            Nd(u).Closed = tNo
+            rc = rc + 1
+            If rc > UBound(res) Then
+                ReDim Preserve res(1 To rc * 2)
+                ReDim Preserve bnd(1 To rc * 2)
+            End If
+            res(rc) = u: bnd(rc) = band
+            If Not Nd(u).Expanded Then Expand u     'read its predecessors only now
+            k = Nd(u).FirstLink
+            Do While k <> 0
+                v = Lk(k).Pred
+                If Nd(v).Closed <> tNo Then
+                    cand = d + Lk(k).Gap
+                    If Nd(v).Seen <> tNo Then
+                        Nd(v).Seen = tNo: Nd(v).Best = cand: Nd(v).Via = k
+                        HeapPush cand, v
+                    ElseIf cand < Nd(v).Best Then
+                        Nd(v).Best = cand: Nd(v).Via = k
+                        HeapPush cand, v
+                    End If
+                End If
+                k = Lk(k).NextLink
+            Loop
+        End If
+    Loop
+
+    ReDim out(1 To rc, 1 To 23)
+    Fill tgt
+    For i = 1 To rc
+        u = res(i)
+        Fill u
+        out(i, 1) = tNo
+        out(i, 2) = Nd(tgt).PUID
+        out(i, 3) = Nd(tgt).Name
+        out(i, 4) = bnd(i)
+        out(i, 5) = PathName(bnd(i))
+        out(i, 6) = Round(Nd(u).Best / mMinPerDay, 2)
+        out(i, 7) = Nd(u).PUID
+        out(i, 8) = Pr(Nd(u).PIdx).Name
+        out(i, 9) = Nd(u).ID
+        out(i, 10) = Nd(u).UID
+        out(i, 11) = Nd(u).Name
+        out(i, 12) = Round(Nd(u).Dur / mMinPerDay, 2)
+        out(i, 13) = Nd(u).Start
+        out(i, 14) = Nd(u).Finish
+        out(i, 15) = Nd(u).Pct
+        out(i, 16) = Round(Nd(u).Slack / mMinPerDay, 2)
+        out(i, 17) = IIf(Nd(u).Crit, "Yes", "No")
+        out(i, 18) = Nd(u).Con
+        If IsDate(Nd(u).ConDate) Then out(i, 19) = CDate(Nd(u).ConDate)
+        If u <> tgt Then
+            k = Nd(u).Via
+            Fill Lk(k).Succ
+            out(i, 20) = Nd(Lk(k).Succ).PUID
+            out(i, 21) = Lk(k).Txt
+            out(i, 22) = Round(Lk(k).Gap / mMinPerDay, 2)
+            out(i, 23) = Lk(k).Note
+        End If
+        cnt(bnd(i)) = cnt(bnd(i)) + 1
+        If bnd(i) = 1 Then                          'earliest incomplete task on the Primary path
+            If Not Nd(u).Done Then
+                If first = 0 Then
+                    first = u
+                ElseIf Nd(u).Start < Nd(first).Start Then
+                    first = u
+                ElseIf Nd(u).Start = Nd(first).Start Then
+                    If Nd(u).Finish < Nd(first).Finish Then first = u
+                End If
+            End If
+        End If
+    Next i
+    wsAll.Cells(r, 1).Resize(rc, 23).Value = out
+    r = r + rc
+
+    tA = Timer                                      'Home-page row, flag and tab for this task
+    mHome(tNo, 1) = Nd(tgt).PUID
+    mHome(tNo, 2) = Nd(tgt).Name
+    mHome(tNo, 3) = Pr(Nd(tgt).PIdx).Name
+    mHome(tNo, 4) = Nd(tgt).Finish
+    If first > 0 Then
+        mHome(tNo, 5) = Nd(first).PUID
+        mHome(tNo, 6) = Nd(first).Name
+        mHome(tNo, 7) = Pr(Nd(first).PIdx).Name
+        mHome(tNo, 8) = Nd(first).Start
+        mHome(tNo, 9) = Nd(first).Finish
+        mHome(tNo, 10) = Nd(first).Pct
+    Else
+        mHome(tNo, 6) = "None - all complete"
+    End If
+    mFin(tNo) = CDbl(Nd(tgt).Finish)
+    mLbl(tNo) = FlagLabel(Nd(tgt).PUID, Nd(tgt).Name, Nd(tgt).Finish)
+    mSheet(tNo) = TargetSheet(wb, tNo, tgt, out, rc, cnt)
+    mTabSecs = mTabSecs + Lapse(tA, Timer)
+End Sub
+
+'---------- one worksheet per traced task ----------
+Private Function TargetSheet(wb As Object, ByVal tNo As Long, ByVal tgt As Long, _
+                             out() As Variant, ByVal rc As Long, cnt() As Long) As String
+    Dim ws As Object, rng As Object, o2() As Variant
+    Dim i As Long, j As Long, b As Long, rw As Long, nm As String, s As String
+
+    Set ws = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+    nm = TabName(Nd(tgt).PUID, tNo)
+    On Error Resume Next
+    ws.Name = nm
+    On Error GoTo 0
+    nm = ws.Name                                    'whatever Excel accepted
+    TargetSheet = nm
+
+    ReDim o2(1 To rc, 1 To 20)                      'same rows without the three target columns
+    For i = 1 To rc
+        For j = 1 To 20
+            o2(i, j) = out(i, j + 3)
+        Next j
+    Next i
+
+    ws.Hyperlinks.Add Anchor:=ws.Range("A1"), Address:="", SubAddress:="'Home'!A1", _
+        TextToDisplay:="<< Back to Home"
+    ws.Range("A2").Value = "Paths to " & Nd(tgt).PUID & ":  " & Nd(tgt).Name
+    ws.Range("A2").Font.Bold = True
+    ws.Range("A2").Font.Size = 14
+    s = "Forecast finish: " & Format$(Nd(tgt).Finish, "dd-mmm-yy") & _
+        "     Project: " & Pr(Nd(tgt).PIdx).Name & "     Tasks:"
+    For b = 1 To NUM_PATHS
+        s = s & "  " & PathName(b) & " " & cnt(b)
+    Next b
+    ws.Range("A3").Value = s
+
+    ws.Range("A5").Resize(1, 20).Value = Array("Path #", "Path", "Float to Target (d)", "PUID", _
+        "Project", "ID", "UID", "Task Name", "Dur (d)", "Start", "Finish", "% Comp", _
+        "Total Slack (d)", "Critical", "Constraint", "Constraint Date", "Drives PUID", "Link", _
+        "Link Float (d)", "Note")
+    ws.Range("D6").Resize(rc, 1).NumberFormat = "@"
+    ws.Range("Q6").Resize(rc, 1).NumberFormat = "@"
+    ws.Range("A6").Resize(rc, 20).Value = o2
+    ws.Range("J6").Resize(rc, 2).NumberFormat = "dd-mmm-yy"
+    ws.Range("P6").Resize(rc, 1).NumberFormat = "dd-mmm-yy"
+
+    Set rng = ws.Range("A5").Resize(rc + 1, 20)
+    rng.Sort Key1:=ws.Range("A5"), Order1:=1, Key2:=ws.Range("J5"), Order2:=1, Header:=1
+    rw = 6
+    For b = 1 To NUM_PATHS                          'shade each path
+        If cnt(b) > 0 Then
+            ws.Cells(rw, 1).Resize(cnt(b), 20).Interior.Color = PathColor(b)
+            rw = rw + cnt(b)
+        End If
+    Next b
+    StyleHeader ws.Range("A5").Resize(1, 20)
+    rng.AutoFilter
+    rng.Columns.AutoFit
+    If ws.Columns(8).ColumnWidth > 60 Then ws.Columns(8).ColumnWidth = 60
+    FreezeBelow ws, 5
+End Function
+
+'---------- Home page: summary table, links and flag chart ----------
+Private Function BuildHome(ws As Object, wsLog As Object, ByVal n As Long) As String
+    Dim rng As Object, i As Long
+
+    ws.Range("A1").Value = "Driving paths to traced tasks"
+    ws.Range("A1").Font.Bold = True
+    ws.Range("A1").Font.Size = 16
+    ws.Range("A2").Value = "Master: " & mMaster & "     Generated: " & Format$(Now, "dd-mmm-yy hh:nn")
+    If n = 0 Then
+        ws.Range("A4").Value = "No tasks were traced - see the Log sheet."
+        BuildHome = "Not drawn: no tasks were traced"
+        Exit Function
+    End If
+
+    ws.Range("A4").Value = "Traced task"
+    ws.Range("E4").Value = "Earliest incomplete task on its Primary path"
+    ws.Range("A4:E4").Font.Bold = True
+    ws.Range("A5").Resize(1, 10).Value = Array("PUID", "Task Name", "Project", "Forecast Finish", _
+        "PUID", "Task Name", "Project", "Start", "Finish", "% Comp")
+    ws.Range("A6").Resize(n, 1).NumberFormat = "@"
+    ws.Range("E6").Resize(n, 1).NumberFormat = "@"
+    ws.Range("A6").Resize(n, 10).Value = mHome
+    ws.Range("D6").Resize(n, 1).NumberFormat = "dd-mmm-yy"
+    ws.Range("H6").Resize(n, 2).NumberFormat = "dd-mmm-yy"
+    For i = 1 To n                                  'PUID links to the task's own tab
+        ws.Hyperlinks.Add Anchor:=ws.Cells(5 + i, 1), Address:="", _
+            SubAddress:="'" & Replace(mSheet(i), "'", "''") & "'!A1"
+    Next i
+
+    Set rng = ws.Range("A5").Resize(n + 1, 10)
+    StyleHeader ws.Range("A5").Resize(1, 10)
+    rng.Borders.LineStyle = 1
+    rng.Borders.Color = RGB(191, 191, 191)
+    rng.Columns.AutoFit
+    If ws.Columns(2).ColumnWidth > 60 Then ws.Columns(2).ColumnWidth = 60
+    If ws.Columns(6).ColumnWidth > 60 Then ws.Columns(6).ColumnWidth = 60
+
+    BuildHome = FlagChart(ws, wsLog, n, n + 8)
+End Function
+
+'---------- flag chart: one diamond per traced task at its forecast finish ----------
+Private Function FlagChart(ws As Object, wsLog As Object, ByVal n As Long, ByVal topRow As Long) As String
+    Const CW As Double = 900                 'chart width in points
+    Const MAXLV As Long = 10                 'label rows available before labels may overlap
+    Dim idx() As Long, lvl() As Long, edge() As Double, frac() As Double, dat() As Variant
+    Dim i As Long, j As Long, k As Long, lv As Long, lo As Long, nLvl As Long
+    Dim axMin As Double, axSpan As Double, tick As Double, x As Double, plotPts As Double
+    Dim ch As Object, sr As Object
+
+    On Error GoTo ChartFail
+
+    ReDim idx(1 To n)                               'targets in date order
+    For i = 1 To n
+        j = i - 1
+        Do While j >= 1
+            If mFin(idx(j)) <= mFin(i) Then Exit Do
+            idx(j + 1) = idx(j)
+            j = j - 1
+        Loop
+        idx(j + 1) = i
+    Next i
+
+    'date axis: starts on a Monday and leaves room on the right for the last label
+    plotPts = CW - 60
+    axMin = Int(mFin(idx(1)))
+    axSpan = mFin(idx(n)) - axMin
+    If axSpan < 28 Then axSpan = 28
+    axMin = axMin - Int(axSpan * 0.04) - 1
+    axMin = axMin - (Weekday(CDate(axMin), vbMonday) - 1)
+    ReDim frac(1 To n)                              'label width as a share of the axis
+    axSpan = 28
+    For i = 1 To n
+        frac(i) = (LabelChars(mLbl(i)) * 5 + 16) / plotPts
+        If frac(i) > 0.5 Then frac(i) = 0.5
+        x = (mFin(i) - axMin) / (1 - frac(i))
+        If x > axSpan Then axSpan = x
+    Next i
+    axSpan = axSpan * 1.02
+    tick = -7 * Int(-axSpan / 84)                   'whole weeks, about 12 ticks at most
+
+    'row for each flag: in a cluster, later flags step down so poles do not cross labels
+    ReDim lvl(1 To n): ReDim edge(1 To MAXLV)
+    For k = 1 To n
+        i = idx(k)
+        x = mFin(i)
+        lo = MAXLV + 1                              'lowest row whose label is still in the way
+        For lv = 1 To MAXLV
+            If edge(lv) > x Then lo = lv: Exit For
+        Next lv
+        If lo > 1 Then
+            lv = lo - 1
+        Else                                        'bottom row taken: use the highest free row
+            lv = 0
+            For j = MAXLV To 1 Step -1
+                If edge(j) <= x Then lv = j: Exit For
+            Next j
+            If lv = 0 Then                          'none free: use the row that clears first
+                lv = 1
+                For j = 2 To MAXLV
+                    If edge(j) < edge(lv) Then lv = j
+                Next j
+            End If
+        End If
+        lvl(i) = lv
+        edge(lv) = x + frac(i) * axSpan
+    Next k
+    lo = MAXLV                                      'drop unused rows
+    For i = 1 To n
+        If lvl(i) < lo Then lo = lvl(i)
+    Next i
+    For i = 1 To n
+        lvl(i) = lvl(i) - lo + 1
+        If lvl(i) > nLvl Then nLvl = lvl(i)
+    Next i
+
+    'chart data lives on the Log sheet, columns D:F
+    ReDim dat(1 To n, 1 To 3)
+    For k = 1 To n
+        i = idx(k)
+        dat(k, 1) = Replace(mLbl(i), vbLf, "  ")
+        dat(k, 2) = CDate(mFin(i))
+        dat(k, 3) = lvl(i)
+    Next k
+    wsLog.Range("D1").Resize(1, 3).Value = Array("Flag chart data", "Finish", "Row")
+    wsLog.Range("D2").Resize(n, 1).NumberFormat = "@"
+    wsLog.Range("D2").Resize(n, 3).Value = dat
+    wsLog.Range("E2").Resize(n, 1).NumberFormat = "dd-mmm-yy"
+
+    Set ch = ws.ChartObjects.Add(ws.Cells(topRow, 1).Left, ws.Cells(topRow, 1).Top, _
+                                 CW, 90 + (nLvl + 0.7) * 30).Chart
+    ch.ChartType = -4169                            'XY scatter, markers only
+    Do While ch.SeriesCollection.Count > 0          'remove anything Excel added by itself
+        ch.SeriesCollection(1).Delete
+    Loop
+    Set sr = ch.SeriesCollection.NewSeries
+    sr.Name = "Forecast finish"
+    sr.XValues = wsLog.Range("E2").Resize(n, 1)
+    sr.Values = wsLog.Range("F2").Resize(n, 1)
+    ch.HasLegend = False
+    ch.HasTitle = True
+    ch.ChartTitle.Text = "Forecast finish of traced tasks"
+    With ch.Axes(1)                                 'dates along the bottom
+        .MinimumScale = axMin
+        .MaximumScale = axMin + axSpan
+        .MajorUnit = tick
+        .TickLabels.NumberFormat = "dd-mmm-yy"
+    End With
+    With ch.Axes(2)                                 'vertical axis only spaces the flags
+        .MinimumScale = 0
+        .MaximumScale = nLvl + 0.7
+    End With
+
+    On Error Resume Next                            'appearance only from here on
+    ch.ChartTitle.Font.Size = 12
+    ch.Axes(1).TickLabels.Font.Size = 8
+    ch.Axes(1).HasMajorGridlines = True
+    ch.Axes(1).MajorGridlines.Border.Color = RGB(217, 217, 217)
+    ch.Axes(2).HasMajorGridlines = False
+    ch.Axes(2).TickLabelPosition = -4142            'none
+    ch.Axes(2).MajorTickMark = -4142                'none
+    ch.Axes(2).Format.Line.Visible = False
+    sr.MarkerStyle = 2                              'diamond
+    sr.MarkerSize = 10
+    sr.MarkerBackgroundColor = RGB(31, 78, 121)
+    sr.MarkerForegroundColor = RGB(31, 78, 121)
+    sr.ErrorBar Direction:=1, Include:=3, Type:=2, Amount:=100     'pole from diamond to axis
+    sr.ErrorBars.EndStyle = 2                       'no cap
+    sr.ErrorBars.Border.Color = RGB(127, 127, 127)
+    sr.HasDataLabels = True
+    For k = 1 To n
+        sr.Points(k).DataLabel.Text = mLbl(idx(k))
+    Next k
+    sr.DataLabels.Position = -4152                  'right of the diamond
+    sr.DataLabels.Font.Size = 8
+    FlagChart = ""
+    Exit Function
+ChartFail:
+    FlagChart = "Not drawn: " & Err.Description
+End Function
+
+Private Function FlagLabel(ByVal puid As String, ByVal nm As String, ByVal fin As Date) As String
+    Dim s As String
+    s = puid
+    If FLAG_NAME_CHARS > 0 Then
+        If Len(nm) > FLAG_NAME_CHARS Then
+            s = s & "  " & RTrim$(Left$(nm, FLAG_NAME_CHARS)) & "..."
+        Else
+            s = s & "  " & nm
+        End If
+    End If
+    FlagLabel = s & vbLf & Format$(fin, "dd-mmm-yy")
+End Function
+
+'Length of the longer line of a two-line flag label
+Private Function LabelChars(ByVal s As String) As Long
+    Dim p As Long
+    p = InStr(s, vbLf)
+    If p = 0 Then
+        LabelChars = Len(s)
+    ElseIf p - 1 > Len(s) - p Then
+        LabelChars = p - 1
+    Else
+        LabelChars = Len(s) - p
+    End If
+End Function
+
+'Sheet name from a PUID: legal characters only, 31 at most, unique
+Private Function TabName(ByVal puid As String, ByVal n As Long) As String
+    Dim s As String, base As String, c As String, i As Long
+    For i = 1 To Len(puid)
+        c = Mid$(puid, i, 1)
+        If InStr("\/?*[]:'", c) > 0 Or c < " " Then c = "_"
+        s = s & c
+    Next i
+    If Len(s) > 31 Then s = Right$(s, 31)
+    s = Trim$(s)
+    If Len(s) = 0 Then s = "Task " & n
+    base = s
+    i = 1
+    Do While mTabs.Exists(s)
+        i = i + 1
+        s = Left$(base, 27) & "~" & i
+    Loop
+    mTabs.Add s, True
+    TabName = s
+End Function
+
+Private Function PathColor(ByVal n As Long) As Long
+    Select Case n
+        Case 1: PathColor = RGB(252, 228, 214)
+        Case 2: PathColor = RGB(255, 242, 204)
+        Case 3: PathColor = RGB(226, 239, 218)
+        Case Else: PathColor = RGB(237, 237, 237)
+    End Select
+End Function
+
+Private Sub StyleHeader(rng As Object)
+    rng.Font.Bold = True
+    rng.Font.Color = RGB(255, 255, 255)
+    rng.Interior.Color = RGB(31, 78, 121)
+End Sub
+
+Private Sub FreezeBelow(ws As Object, ByVal hdrRow As Long)
+    On Error Resume Next
+    ws.Activate
+    With ws.Application.ActiveWindow
+        .FreezePanes = False
+        .ScrollRow = 1
+        .SplitColumn = 0
+        .SplitRow = hdrRow
+        .FreezePanes = True
+    End With
+End Sub
+
+Private Sub ShowHome(ws As Object)
+    On Error Resume Next
+    ws.Activate
+    ws.Range("A1").Select
+    ws.Application.ActiveWindow.DisplayGridlines = False
+End Sub
+
+'---------- small helpers ----------
+Private Sub HeapPush(ByVal k As Double, ByVal n As Long)
+    Dim i As Long, p As Long
+    hCnt = hCnt + 1
+    If hCnt > UBound(hK) Then
+        ReDim Preserve hK(1 To hCnt * 2)
+        ReDim Preserve hN(1 To hCnt * 2)
+    End If
+    i = hCnt
+    Do While i > 1
+        p = i \ 2
+        If hK(p) <= k Then Exit Do
+        hK(i) = hK(p): hN(i) = hN(p)
+        i = p
+    Loop
+    hK(i) = k: hN(i) = n
+End Sub
+
+Private Sub HeapPop(ByRef k As Double, ByRef n As Long)
+    Dim i As Long, c As Long, lastK As Double, lastN As Long
+    k = hK(1): n = hN(1)
+    lastK = hK(hCnt): lastN = hN(hCnt)
+    hCnt = hCnt - 1
+    i = 1
+    Do
+        c = i * 2
+        If c > hCnt Then Exit Do
+        If c < hCnt Then If hK(c + 1) < hK(c) Then c = c + 1
+        If lastK <= hK(c) Then Exit Do
+        hK(i) = hK(c): hN(i) = hN(c)
+        i = c
+    Loop
+    hK(i) = lastK: hN(i) = lastN
+End Sub
+
+Private Function PathName(ByVal n As Long) As String
+    Select Case n
+        Case 1: PathName = "Primary"
+        Case 2: PathName = "Secondary"
+        Case 3: PathName = "Tertiary"
+        Case Else: PathName = "Path " & n
+    End Select
+End Function
+
+Private Function ConName(ByVal c As Long) As String
+    If c >= 0 And c <= 7 Then ConName = Split("ASAP,ALAP,MSO,MFO,SNET,SNLT,FNET,FNLT", ",")(c)
+End Function
+
+Private Function Signed(ByVal x As Double) As String
+    x = Round(x, 2)
+    If x > 0 Then Signed = "+" & x Else Signed = CStr(x)
+End Function
+
+Private Function Num(ByVal v As Variant) As Double
+    If IsNumeric(v) Then Num = CDbl(v)
+End Function
+
+Private Function Lapse(ByVal a As Single, ByVal b As Single) As Double
+    Lapse = b - a
+    If Lapse < 0 Then Lapse = Lapse + 86400         'run crossed midnight
+End Function
+
+Private Function Secs(ByVal a As Single, ByVal b As Single) As Double
+    Secs = Round(Lapse(a, b), 1)
+End Function
+
+Private Sub ShowStatus(ByVal s As String)
+    On Error Resume Next
+    mApp.StatusBar = s
+End Sub
+
+Private Sub LogLine(ws As Object, ByRef r As Long, ByVal item As String, ByVal v As Variant)
+    r = r + 1
+    ws.Cells(r, 1).Value = item
+    ws.Cells(r, 2).Value = v
+End Sub
