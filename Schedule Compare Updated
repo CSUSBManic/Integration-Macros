@@ -1,0 +1,362 @@
+Option Explicit
+
+'===== SETTINGS =====
+Private Const HEADER_ROW As Long = 1
+Private Const ID_FIELD As String = "PUID"
+Private Const SH_OLD As String = "2 Months ago"
+Private Const SH_MID As String = "Last Month"
+Private Const SH_NEW As String = "Current Month"
+Private Const OUT_DISC As String = "Discrepancies"
+Private Const OUT_MISS As String = "Missing Data"
+Private Const CASE_SENSITIVE As Boolean = False
+'====================
+
+'Pattern labels used on the Missing Data tab
+Private Const P_STAY As String = "Stays Missing"
+Private Const P_RET_SAME As String = "Returned - Same Value"
+Private Const P_RET_DIFF As String = "Returned - Different Value"
+Private Const P_RET_PUID As String = "Returned"
+Private Const P_NEW As String = "Newly Missing"
+Private Const P_PUID_GONE As String = "PUID Removed in Current Month"
+Private Const P_BLANK_ON_RETURN As String = "Blank After PUID Returned"
+Private Const P_UNKNOWN As String = "Unknown - field not on Current Month tab"
+
+Private Type MonthData
+    SheetName As String
+    Data As Variant
+    LastRow As Long
+    IdCol As Long
+    FieldCol() As Long      'column number of each compare field (0 = header not found)
+    Index As Object         'PUID -> row number
+    DupCount As Long
+End Type
+
+Private mDisc() As Variant, mDiscN As Long
+Private mMiss() As Variant, mMissN As Long
+Private mStayN As Long, mReturnN As Long, mNewN As Long
+
+Private Function FieldList() As Variant
+    FieldList = Array("CP_Flag", "OBS", "SPD_TaskPlanningLevel", "IMP", "SPD_TaskSubtype", _
+                      "Sub_Ref", "IPT", "Performing Company", "SPD_CA", "SOW Ref", _
+                      "SPD_WBS", "CAM", "Risk_Number_Copy", "Cobra WP", "CLIN.SLIN")
+End Function
+
+Public Sub CompareScheduleMonthsUpdated()
+    Dim wb As Workbook
+    Dim m(1 To 3) As MonthData
+    Dim fields As Variant, names As Variant
+    Dim i As Long, warnings As String, summary As String
+
+    On Error GoTo Fail
+    Set wb = ActiveWorkbook
+    fields = FieldList()
+    names = Array(SH_OLD, SH_MID, SH_NEW)
+
+    Application.ScreenUpdating = False
+
+    For i = 1 To 3
+        If Not LoadMonth(wb, CStr(names(i - 1)), fields, m(i), warnings) Then
+            MsgBox warnings, vbCritical, "Schedule Compare"
+            GoTo CleanUp
+        End If
+    Next i
+
+    ReDim mDisc(1 To 6, 1 To 1024): mDiscN = 0
+    ReDim mMiss(1 To 7, 1 To 1024): mMissN = 0
+    mStayN = 0: mReturnN = 0: mNewN = 0
+
+    CompareMonths m(1), m(2), m(3), fields
+
+    WriteOutput wb, OUT_DISC, _
+        Array("PUID", "Field", "Comparison", "Earlier Value", "Later Value", "Change Type"), _
+        mDisc, mDiscN, warnings
+    WriteOutput wb, OUT_MISS, _
+        Array("PUID", "Field", "Comparison", "Earlier Value", "Issue", "Pattern", "Current Month Value"), _
+        mMiss, mMissN, warnings
+
+    summary = "Discrepancies: " & mDiscN & vbCrLf & _
+              "Missing data rows: " & mMissN & vbCrLf & _
+              "   Stays missing: " & mStayN & vbCrLf & _
+              "   Missing then returned: " & mReturnN & vbCrLf & _
+              "   Newly missing this month: " & mNewN
+    For i = 1 To 3
+        If m(i).DupCount > 0 Then
+            warnings = warnings & "'" & m(i).SheetName & "' has " & m(i).DupCount & _
+                       " duplicate PUID row(s); only the first occurrence was compared." & vbCrLf
+        End If
+    Next i
+    If Len(warnings) > 0 Then summary = summary & vbCrLf & vbCrLf & "Warnings:" & vbCrLf & warnings
+
+    Application.ScreenUpdating = True
+    MsgBox summary, vbInformation, "Schedule Compare"
+
+CleanUp:
+    Application.ScreenUpdating = True
+    Exit Sub
+Fail:
+    MsgBox "Error " & Err.Number & ": " & Err.Description, vbCritical, "Schedule Compare"
+    Resume CleanUp
+End Sub
+
+'Reads one tab into memory, locates the columns, and indexes rows by PUID
+Private Function LoadMonth(wb As Workbook, ByVal sheetName As String, fields As Variant, _
+                           md As MonthData, msg As String) As Boolean
+    Dim ws As Worksheet, lastCell As Range
+    Dim lastRow As Long, lastCol As Long, c As Long, r As Long, f As Long
+    Dim hdr As Object, key As String
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+    If ws Is Nothing Then
+        msg = "Tab '" & sheetName & "' was not found in " & wb.Name & "."
+        Exit Function
+    End If
+
+    Set lastCell = ws.Cells.Find("*", ws.Cells(1, 1), xlFormulas, xlPart, xlByRows, xlPrevious)
+    If lastCell Is Nothing Then
+        msg = "Tab '" & sheetName & "' is empty."
+        Exit Function
+    End If
+    lastRow = lastCell.Row
+    lastCol = ws.Cells.Find("*", ws.Cells(1, 1), xlFormulas, xlPart, xlByColumns, xlPrevious).Column
+    If lastRow < HEADER_ROW + 1 Then lastRow = HEADER_ROW + 1
+    If lastCol < 2 Then lastCol = 2
+
+    md.SheetName = ws.Name
+    md.LastRow = lastRow
+    md.Data = ws.Range(ws.Cells(1, 1), ws.Cells(lastRow, lastCol)).Value
+
+    'Map headers (case-insensitive, trimmed)
+    Set hdr = CreateObject("Scripting.Dictionary")
+    For c = 1 To lastCol
+        key = UCase$(CleanVal(md.Data(HEADER_ROW, c)))
+        If Len(key) > 0 Then
+            If Not hdr.Exists(key) Then hdr.Add key, c
+        End If
+    Next c
+
+    If Not hdr.Exists(UCase$(ID_FIELD)) Then
+        msg = "Column '" & ID_FIELD & "' was not found in row " & HEADER_ROW & _
+              " of tab '" & sheetName & "'."
+        Exit Function
+    End If
+    md.IdCol = hdr(UCase$(ID_FIELD))
+
+    ReDim md.FieldCol(0 To UBound(fields))
+    For f = 0 To UBound(fields)
+        key = UCase$(CStr(fields(f)))
+        If hdr.Exists(key) Then
+            md.FieldCol(f) = hdr(key)
+        Else
+            md.FieldCol(f) = 0
+            msg = msg & "Field '" & fields(f) & "' not found on '" & sheetName & _
+                  "'; comparisons involving it on this tab were skipped." & vbCrLf
+        End If
+    Next f
+
+    'Index rows by PUID
+    Set md.Index = CreateObject("Scripting.Dictionary")
+    md.Index.CompareMode = vbTextCompare
+    md.DupCount = 0
+    For r = HEADER_ROW + 1 To lastRow
+        key = CleanVal(md.Data(r, md.IdCol))
+        If Len(key) > 0 Then
+            If md.Index.Exists(key) Then
+                md.DupCount = md.DupCount + 1
+            Else
+                md.Index.Add key, r
+            End If
+        End If
+    Next r
+
+    LoadMonth = True
+End Function
+
+'Compares m1 -> m2 and m2 -> m3, using the third month to classify each loss
+Private Sub CompareMonths(m1 As MonthData, m2 As MonthData, m3 As MonthData, fields As Variant)
+    Dim key As Variant, k As String, f As Long
+    Dim v1 As String, v2 As String, v3 As String
+    Dim lbl12 As String, lbl23 As String, lbl13 As String
+    Dim pattern As String, changeType As String
+    Dim cmp As VbCompareMethod
+
+    cmp = IIf(CASE_SENSITIVE, vbBinaryCompare, vbTextCompare)
+    lbl12 = m1.SheetName & " -> " & m2.SheetName
+    lbl23 = m2.SheetName & " -> " & m3.SheetName
+    lbl13 = m1.SheetName & " -> " & m3.SheetName & " (PUID absent in " & m2.SheetName & ")"
+
+    '---- Pass 1: 2 Months ago -> Last Month, classified using Current Month ----
+    For Each key In m1.Index.Keys
+        k = CStr(key)
+
+        If m2.Index.Exists(k) Then
+            For f = 0 To UBound(fields)
+                If m1.FieldCol(f) > 0 And m2.FieldCol(f) > 0 Then
+                    v1 = FieldVal(m1, k, f)
+                    v2 = FieldVal(m2, k, f)
+                    If StrComp(v1, v2, cmp) <> 0 Then
+                        If Len(v2) = 0 Then
+                            'Field went blank in Last Month: what happened in Current Month?
+                            v3 = ""
+                            If Not m3.Index.Exists(k) Then
+                                pattern = P_PUID_GONE
+                            ElseIf m3.FieldCol(f) = 0 Then
+                                pattern = P_UNKNOWN
+                            Else
+                                v3 = FieldVal(m3, k, f)
+                                If Len(v3) = 0 Then
+                                    pattern = P_STAY
+                                    mStayN = mStayN + 1
+                                ElseIf StrComp(v1, v3, cmp) = 0 Then
+                                    pattern = P_RET_SAME
+                                    mReturnN = mReturnN + 1
+                                Else
+                                    pattern = P_RET_DIFF
+                                    mReturnN = mReturnN + 1
+                                End If
+                            End If
+                            AddRow mMiss, mMissN, k, fields(f), lbl12, v1, "Field Blanked", pattern, v3
+                        ElseIf Len(v1) = 0 Then
+                            AddRow mDisc, mDiscN, k, fields(f), lbl12, v1, v2, "Blank -> Populated"
+                        Else
+                            AddRow mDisc, mDiscN, k, fields(f), lbl12, v1, v2, "Value Changed"
+                        End If
+                    End If
+                End If
+            Next f
+
+        ElseIf m3.Index.Exists(k) Then
+            'PUID vanished in Last Month, then came back in Current Month
+            mReturnN = mReturnN + 1
+            AddRow mMiss, mMissN, k, "(entire PUID)", lbl12, "", "PUID Absent", P_RET_PUID, "(PUID present)"
+
+            'Check whether its fields came back intact (2 Months ago vs Current Month)
+            For f = 0 To UBound(fields)
+                If m1.FieldCol(f) > 0 And m3.FieldCol(f) > 0 Then
+                    v1 = FieldVal(m1, k, f)
+                    v3 = FieldVal(m3, k, f)
+                    If StrComp(v1, v3, cmp) <> 0 Then
+                        If Len(v3) = 0 Then
+                            AddRow mMiss, mMissN, k, fields(f), lbl13, v1, "Field Blanked", P_BLANK_ON_RETURN, ""
+                        ElseIf Len(v1) = 0 Then
+                            AddRow mDisc, mDiscN, k, fields(f), lbl13, v1, v3, "Blank -> Populated"
+                        Else
+                            AddRow mDisc, mDiscN, k, fields(f), lbl13, v1, v3, "Value Changed"
+                        End If
+                    End If
+                End If
+            Next f
+
+        Else
+            'PUID vanished in Last Month and is still gone
+            mStayN = mStayN + 1
+            AddRow mMiss, mMissN, k, "(entire PUID)", lbl12, "", "PUID Absent", P_STAY, ""
+        End If
+    Next key
+
+    '---- Pass 2: Last Month -> Current Month ----
+    For Each key In m2.Index.Keys
+        k = CStr(key)
+
+        If m3.Index.Exists(k) Then
+            For f = 0 To UBound(fields)
+                If m2.FieldCol(f) > 0 And m3.FieldCol(f) > 0 Then
+                    v2 = FieldVal(m2, k, f)
+                    v3 = FieldVal(m3, k, f)
+                    If StrComp(v2, v3, cmp) <> 0 Then
+                        If Len(v3) = 0 Then
+                            mNewN = mNewN + 1
+                            AddRow mMiss, mMissN, k, fields(f), lbl23, v2, "Field Blanked", P_NEW, ""
+                        ElseIf Len(v2) = 0 Then
+                            'Populated this month: was it also populated 2 months ago?
+                            changeType = "Blank -> Populated"
+                            If m1.Index.Exists(k) And m1.FieldCol(f) > 0 Then
+                                If Len(FieldVal(m1, k, f)) > 0 Then changeType = "Restored After Gap"
+                            End If
+                            AddRow mDisc, mDiscN, k, fields(f), lbl23, v2, v3, changeType
+                        Else
+                            AddRow mDisc, mDiscN, k, fields(f), lbl23, v2, v3, "Value Changed"
+                        End If
+                    End If
+                End If
+            Next f
+        Else
+            mNewN = mNewN + 1
+            AddRow mMiss, mMissN, k, "(entire PUID)", lbl23, "", "PUID Absent", P_NEW, ""
+        End If
+    Next key
+End Sub
+
+'Returns the cleaned value of compare field f for a PUID (caller confirms both exist)
+Private Function FieldVal(md As MonthData, ByVal key As String, ByVal f As Long) As String
+    FieldVal = CleanVal(md.Data(md.Index(key), md.FieldCol(f)))
+End Function
+
+'Appends a row to an in-memory buffer (grows automatically)
+Private Sub AddRow(buf() As Variant, n As Long, ParamArray vals() As Variant)
+    Dim i As Long, w As Long
+    w = UBound(buf, 1)
+    n = n + 1
+    If n > UBound(buf, 2) Then ReDim Preserve buf(1 To w, 1 To UBound(buf, 2) * 2)
+    For i = 0 To UBound(vals)
+        If i < w Then buf(i + 1, n) = vals(i)
+    Next i
+End Sub
+
+'Creates or clears the output tab and writes the results
+Private Sub WriteOutput(wb As Workbook, ByVal sheetName As String, headers As Variant, _
+                        buf() As Variant, ByVal n As Long, msg As String)
+    Dim ws As Worksheet, out() As Variant
+    Dim r As Long, c As Long, nCols As Long
+
+    nCols = UBound(headers) + 1
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+        ws.Name = sheetName
+    Else
+        If ws.AutoFilterMode Then ws.AutoFilterMode = False
+        ws.Cells.Clear
+    End If
+
+    With ws.Range("A1").Resize(1, nCols)
+        .Value = headers
+        .Font.Bold = True
+    End With
+
+    If n > ws.Rows.Count - 1 Then
+        msg = msg & "'" & sheetName & "' exceeded Excel's row limit; output was truncated." & vbCrLf
+        n = ws.Rows.Count - 1
+    End If
+
+    If n > 0 Then
+        ReDim out(1 To n, 1 To nCols)
+        For r = 1 To n
+            For c = 1 To nCols
+                out(r, c) = buf(c, r)
+            Next c
+        Next r
+        With ws.Range("A2").Resize(n, nCols)
+            .NumberFormat = "@"     'keep values like 0001.01 or 1.10 as text
+            .Value = out
+        End With
+    End If
+
+    ws.Range("A1").Resize(n + 1, nCols).AutoFilter
+    ws.Range("A1").Resize(1, nCols).EntireColumn.AutoFit
+End Sub
+
+'Converts any cell value to a trimmed string; error cells become "#ERROR"
+Private Function CleanVal(v As Variant) As String
+    If IsError(v) Then
+        CleanVal = "#ERROR"
+    ElseIf IsEmpty(v) Or IsNull(v) Then
+        CleanVal = ""
+    Else
+        CleanVal = Trim$(Replace(CStr(v), Chr(160), " "))
+    End If
+End Function
