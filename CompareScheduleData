@@ -1,0 +1,277 @@
+Option Explicit
+
+'===== SETTINGS =====
+Private Const HEADER_ROW As Long = 1
+Private Const ID_FIELD As String = "PUID"
+Private Const SH_OLD As String = "2 Months ago"
+Private Const SH_MID As String = "Last Month"
+Private Const SH_NEW As String = "Current Month"
+Private Const OUT_DISC As String = "Discrepancies"
+Private Const OUT_MISS As String = "Missing Data"
+Private Const CASE_SENSITIVE As Boolean = False
+'====================
+
+Private Type MonthData
+    SheetName As String
+    Data As Variant
+    LastRow As Long
+    IdCol As Long
+    FieldCol() As Long      'column number of each compare field (0 = header not found)
+    Index As Object         'PUID -> row number
+    DupCount As Long
+End Type
+
+Private mDisc() As Variant, mDiscN As Long
+Private mMiss() As Variant, mMissN As Long
+
+Private Function FieldList() As Variant
+    FieldList = Array("CP_Flag", "OBS", "SPD_TaskPlanningLevel", "IMP", "SPD_TaskSubtype", _
+                      "Sub_Ref", "IPT", "Performing Company", "SPD_CA", "SOW Ref", _
+                      "SPD_WBS", "CAM", "Risk_Number_Copy", "Cobra WP", "CLIN.SLIN")
+End Function
+
+Public Sub CompareScheduleMonths()
+    Dim wb As Workbook
+    Dim m(1 To 3) As MonthData
+    Dim fields As Variant, names As Variant
+    Dim i As Long, warnings As String, summary As String
+
+    On Error GoTo Fail
+    Set wb = ActiveWorkbook
+    fields = FieldList()
+    names = Array(SH_OLD, SH_MID, SH_NEW)
+
+    Application.ScreenUpdating = False
+
+    For i = 1 To 3
+        If Not LoadMonth(wb, CStr(names(i - 1)), fields, m(i), warnings) Then
+            MsgBox warnings, vbCritical, "Schedule Compare"
+            GoTo CleanUp
+        End If
+    Next i
+
+    ReDim mDisc(1 To 6, 1 To 1024): mDiscN = 0
+    ReDim mMiss(1 To 6, 1 To 1024): mMissN = 0
+
+    ComparePair m(1), m(2), m(3), True, fields
+    ComparePair m(2), m(3), m(3), False, fields
+
+    WriteOutput wb, OUT_DISC, _
+        Array("PUID", "Field", "Comparison", "Earlier Value", "Later Value", "Change Type"), _
+        mDisc, mDiscN, warnings
+    WriteOutput wb, OUT_MISS, _
+        Array("PUID", "Field", "Comparison", "Earlier Value", "Issue", "Note"), _
+        mMiss, mMissN, warnings
+
+    summary = "Discrepancies: " & mDiscN & vbCrLf & _
+              "Missing data rows: " & mMissN
+    For i = 1 To 3
+        If m(i).DupCount > 0 Then
+            warnings = warnings & "'" & m(i).SheetName & "' has " & m(i).DupCount & _
+                       " duplicate PUID row(s); only the first occurrence was compared." & vbCrLf
+        End If
+    Next i
+    If Len(warnings) > 0 Then summary = summary & vbCrLf & vbCrLf & "Warnings:" & vbCrLf & warnings
+
+    Application.ScreenUpdating = True
+    MsgBox summary, vbInformation, "Schedule Compare"
+
+CleanUp:
+    Application.ScreenUpdating = True
+    Exit Sub
+Fail:
+    MsgBox "Error " & Err.Number & ": " & Err.Description, vbCritical, "Schedule Compare"
+    Resume CleanUp
+End Sub
+
+'Reads one tab into memory, locates the columns, and indexes rows by PUID
+Private Function LoadMonth(wb As Workbook, ByVal sheetName As String, fields As Variant, _
+                           md As MonthData, msg As String) As Boolean
+    Dim ws As Worksheet, lastCell As Range
+    Dim lastRow As Long, lastCol As Long, c As Long, r As Long, f As Long
+    Dim hdr As Object, key As String
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+    If ws Is Nothing Then
+        msg = "Tab '" & sheetName & "' was not found in " & wb.Name & "."
+        Exit Function
+    End If
+
+    Set lastCell = ws.Cells.Find("*", ws.Cells(1, 1), xlFormulas, xlPart, xlByRows, xlPrevious)
+    If lastCell Is Nothing Then
+        msg = "Tab '" & sheetName & "' is empty."
+        Exit Function
+    End If
+    lastRow = lastCell.Row
+    lastCol = ws.Cells.Find("*", ws.Cells(1, 1), xlFormulas, xlPart, xlByColumns, xlPrevious).Column
+    If lastRow < HEADER_ROW + 1 Then lastRow = HEADER_ROW + 1
+    If lastCol < 2 Then lastCol = 2
+
+    md.SheetName = ws.Name
+    md.LastRow = lastRow
+    md.Data = ws.Range(ws.Cells(1, 1), ws.Cells(lastRow, lastCol)).Value
+
+    'Map headers (case-insensitive, trimmed)
+    Set hdr = CreateObject("Scripting.Dictionary")
+    For c = 1 To lastCol
+        key = UCase$(CleanVal(md.Data(HEADER_ROW, c)))
+        If Len(key) > 0 Then
+            If Not hdr.Exists(key) Then hdr.Add key, c
+        End If
+    Next c
+
+    If Not hdr.Exists(UCase$(ID_FIELD)) Then
+        msg = "Column '" & ID_FIELD & "' was not found in row " & HEADER_ROW & _
+              " of tab '" & sheetName & "'."
+        Exit Function
+    End If
+    md.IdCol = hdr(UCase$(ID_FIELD))
+
+    ReDim md.FieldCol(0 To UBound(fields))
+    For f = 0 To UBound(fields)
+        key = UCase$(CStr(fields(f)))
+        If hdr.Exists(key) Then
+            md.FieldCol(f) = hdr(key)
+        Else
+            md.FieldCol(f) = 0
+            msg = msg & "Field '" & fields(f) & "' not found on '" & sheetName & _
+                  "'; comparisons involving it on this tab were skipped." & vbCrLf
+        End If
+    Next f
+
+    'Index rows by PUID
+    Set md.Index = CreateObject("Scripting.Dictionary")
+    md.Index.CompareMode = vbTextCompare
+    md.DupCount = 0
+    For r = HEADER_ROW + 1 To lastRow
+        key = CleanVal(md.Data(r, md.IdCol))
+        If Len(key) > 0 Then
+            If md.Index.Exists(key) Then
+                md.DupCount = md.DupCount + 1
+            Else
+                md.Index.Add key, r
+            End If
+        End If
+    Next r
+
+    LoadMonth = True
+End Function
+
+'Compares an earlier month to the next month
+Private Sub ComparePair(prev As MonthData, curr As MonthData, later As MonthData, _
+                        ByVal hasLater As Boolean, fields As Variant)
+    Dim key As Variant, f As Long
+    Dim rPrev As Long, rCurr As Long
+    Dim vPrev As String, vCurr As String
+    Dim label As String, note As String
+    Dim cmp As VbCompareMethod
+
+    cmp = IIf(CASE_SENSITIVE, vbBinaryCompare, vbTextCompare)
+    label = prev.SheetName & " -> " & curr.SheetName
+
+    For Each key In prev.Index.Keys
+        If Not curr.Index.Exists(key) Then
+            'Whole PUID is gone
+            If hasLater Then
+                If later.Index.Exists(key) Then
+                    note = "PUID missing from '" & curr.SheetName & "' but returns in '" & _
+                           later.SheetName & "' - unlikely to be a valid deletion"
+                Else
+                    note = "PUID also absent from '" & later.SheetName & _
+                           "' - consistent with a deletion; confirm it was valid"
+                End If
+            Else
+                note = "PUID not in '" & curr.SheetName & "' - confirm valid deletion"
+            End If
+            AddRow mMiss, mMissN, key, "(entire PUID)", label, "", "PUID Absent", note
+        Else
+            rPrev = prev.Index(key)
+            rCurr = curr.Index(key)
+            For f = 0 To UBound(fields)
+                If prev.FieldCol(f) > 0 And curr.FieldCol(f) > 0 Then
+                    vPrev = CleanVal(prev.Data(rPrev, prev.FieldCol(f)))
+                    vCurr = CleanVal(curr.Data(rCurr, curr.FieldCol(f)))
+                    If StrComp(vPrev, vCurr, cmp) <> 0 Then
+                        If Len(vCurr) = 0 Then
+                            AddRow mMiss, mMissN, key, fields(f), label, vPrev, "Field Blanked", _
+                                   "Populated in '" & prev.SheetName & "', blank in '" & curr.SheetName & "'"
+                        ElseIf Len(vPrev) = 0 Then
+                            AddRow mDisc, mDiscN, key, fields(f), label, vPrev, vCurr, "Blank -> Populated"
+                        Else
+                            AddRow mDisc, mDiscN, key, fields(f), label, vPrev, vCurr, "Value Changed"
+                        End If
+                    End If
+                End If
+            Next f
+        End If
+    Next key
+End Sub
+
+'Appends a 6-column row to an in-memory buffer (grows automatically)
+Private Sub AddRow(buf() As Variant, n As Long, ParamArray vals() As Variant)
+    Dim i As Long
+    n = n + 1
+    If n > UBound(buf, 2) Then ReDim Preserve buf(1 To 6, 1 To UBound(buf, 2) * 2)
+    For i = 0 To 5
+        buf(i + 1, n) = vals(i)
+    Next i
+End Sub
+
+'Creates or clears the output tab and writes the results
+Private Sub WriteOutput(wb As Workbook, ByVal sheetName As String, headers As Variant, _
+                        buf() As Variant, ByVal n As Long, msg As String)
+    Dim ws As Worksheet, out() As Variant
+    Dim r As Long, c As Long, nCols As Long
+
+    nCols = UBound(headers) + 1
+
+    On Error Resume Next
+    Set ws = wb.Worksheets(sheetName)
+    On Error GoTo 0
+    If ws Is Nothing Then
+        Set ws = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+        ws.Name = sheetName
+    Else
+        If ws.AutoFilterMode Then ws.AutoFilterMode = False
+        ws.Cells.Clear
+    End If
+
+    With ws.Range("A1").Resize(1, nCols)
+        .Value = headers
+        .Font.Bold = True
+    End With
+
+    If n > ws.Rows.Count - 1 Then
+        msg = msg & "'" & sheetName & "' exceeded Excel's row limit; output was truncated." & vbCrLf
+        n = ws.Rows.Count - 1
+    End If
+
+    If n > 0 Then
+        ReDim out(1 To n, 1 To nCols)
+        For r = 1 To n
+            For c = 1 To nCols
+                out(r, c) = buf(c, r)
+            Next c
+        Next r
+        With ws.Range("A2").Resize(n, nCols)
+            .NumberFormat = "@"     'keep values like 0001.01 or 1.10 as text
+            .Value = out
+        End With
+    End If
+
+    ws.Range("A1").Resize(n + 1, nCols).AutoFilter
+    ws.Range("A1").Resize(1, nCols).EntireColumn.AutoFit
+End Sub
+
+'Converts any cell value to a trimmed string; error cells become "#ERROR"
+Private Function CleanVal(v As Variant) As String
+    If IsError(v) Then
+        CleanVal = "#ERROR"
+    ElseIf IsEmpty(v) Or IsNull(v) Then
+        CleanVal = ""
+    Else
+        CleanVal = Trim$(Replace(CStr(v), Chr(160), " "))
+    End If
+End Function
