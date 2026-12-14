@@ -1,0 +1,42 @@
+Sub ImportActualsByPUID()
+    Const XL_PATH As String = "C:\Path\To\Actuals.xlsx"   ' <-- change
+
+    Dim xl As Object, wb As Object, ws As Object
+    Dim dict As Object, t As Task
+    Dim r As Long, lastRow As Long
+    Dim key As String, v As Variant, puidField As Long
+
+    ' Read the Excel data into a dictionary keyed on PUID
+    Set dict = CreateObject("Scripting.Dictionary")
+    Set xl = CreateObject("Excel.Application")
+    Set wb = xl.Workbooks.Open(XL_PATH, ReadOnly:=True)
+    Set ws = wb.Worksheets(1)
+
+    lastRow = ws.Cells(ws.Rows.Count, 1).End(-4162).Row   ' xlUp
+    For r = 2 To lastRow
+        key = Trim(CStr(ws.Cells(r, 1).Value))
+        If Len(key) > 0 Then
+            dict(key) = Array(ws.Cells(r, 2).Value, ws.Cells(r, 3).Value)
+        End If
+    Next r
+    wb.Close False
+    xl.Quit
+
+    ' Update the matching tasks
+    puidField = FieldNameToFieldConstant("PUID")   ' the custom field's name
+
+    For Each t In ActiveProject.Tasks
+        If Not t Is Nothing Then
+            If Not t.Summary Then
+                key = Trim(t.GetField(puidField))
+                If dict.Exists(key) Then
+                    v = dict(key)
+                    If IsDate(v(0)) Then t.ActualStart = CDate(v(0))
+                    If IsDate(v(1)) Then t.ActualFinish = CDate(v(1))
+                End If
+            End If
+        End If
+    Next t
+
+    MsgBox "Actuals updated.", vbInformation
+End Sub
