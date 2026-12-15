@@ -1,0 +1,2271 @@
+Option Explicit
+
+Public Sub IMS_RemoveResources_V31()
+
+    '========================================================
+    ' IMS RESOURCE REMOVAL
+    ' VERSION 3.1 - SINGLE MACRO
+    '
+    ' PURPOSE:
+    ' Remove resource loading from an offline master IMS
+    ' and its linked subprojects while attempting to preserve
+    ' original scheduling information and network logic.
+    '
+    ' ALL PROCESSING IS CONTAINED IN THIS ONE PROCEDURE.
+    '
+    ' NO PROJECT FILES ARE AUTOMATICALLY SAVED OR CLOSED.
+    '
+    ' TEST ONLY ON INDEPENDENT OFFLINE COPIES.
+    '========================================================
+
+    '========================================================
+    ' SECTION 1 - USER CONFIGURATION
+    '========================================================
+
+    Const MAX_REPAIR_PASSES As Long = 5
+
+    Const BACKUP_DATES As Boolean = True
+
+    Const DISCONNECT_SHARING As Boolean = True
+
+    Const REMOVE_FIXED_COSTS As Boolean = True
+
+    Const REMOVE_RESIDUAL_WORK As Boolean = True
+
+    Const EXPORT_ORIGINAL As Boolean = True
+
+    Const REQUIRE_SAME_DIRECTORY As Boolean = True
+
+    '========================================================
+    ' SECTION 2 - SNAPSHOT FIELD IDENTIFIERS
+    '========================================================
+
+    Const F_PROJECT As Long = 0
+    Const F_UID As Long = 1
+    Const F_NAME As Long = 2
+
+    Const F_SUMMARY As Long = 3
+    Const F_MANUAL As Long = 4
+    Const F_MILESTONE As Long = 5
+
+    Const F_START As Long = 6
+    Const F_FINISH As Long = 7
+
+    Const F_ACTUALSTART As Long = 8
+    Const F_ACTUALFINISH As Long = 9
+
+    Const F_DURATION As Long = 10
+    Const F_ACTUALDURATION As Long = 11
+    Const F_REMAININGDURATION As Long = 12
+
+    Const F_PERCENT As Long = 13
+    Const F_PHYSICAL As Long = 14
+
+    Const F_STOP As Long = 15
+    Const F_RESUME As Long = 16
+
+    Const F_CONSTRAINTTYPE As Long = 17
+    Const F_CONSTRAINTDATE As Long = 18
+
+    Const F_PREDECESSORS As Long = 19
+    Const F_SUCCESSORS As Long = 20
+
+    Const F_TASKTYPE As Long = 21
+    Const F_EFFORT As Long = 22
+    Const F_CALENDAR As Long = 23
+
+    Const F_BASELINESTART As Long = 24
+    Const F_BASELINEFINISH As Long = 25
+
+    Const F_WORK As Long = 26
+    Const F_ACTUALWORK As Long = 27
+    Const F_REMAININGWORK As Long = 28
+
+    Const F_COST As Long = 29
+    Const F_ACTUALCOST As Long = 30
+    Const F_REMAININGCOST As Long = 31
+    Const F_FIXEDCOST As Long = 32
+
+    Const F_ASSIGNMENTS As Long = 33
+
+    Const F_START8 As Long = 34
+    Const F_FINISH8 As Long = 35
+
+    Const LAST_FIELD As Long = 35
+
+    '========================================================
+    ' SECTION 3 - PROJECT OBJECTS
+    '========================================================
+
+    Dim MasterFile As Project
+
+    Dim p As Project
+    Dim q As Project
+
+    Dim sp As Subproject
+
+    Dim t As Task
+    Dim r As Resource
+
+    Dim SubFiles As Collection
+    Dim TargetFiles As Collection
+
+    Dim Seen As Object
+    Dim FSO As Object
+
+    Dim OriginalReport As Object
+    Dim ExceptionReport As Object
+
+    '========================================================
+    ' SECTION 4 - SNAPSHOT ARRAYS
+    '========================================================
+
+    Dim Snap() As Variant
+
+    Dim TaskRefs() As Task
+
+    Dim CurrentValues(0 To 35) As Variant
+
+    Dim FieldNames(0 To 35) As String
+
+    '========================================================
+    ' SECTION 5 - GENERAL VARIABLES
+    '========================================================
+
+    Dim i As Long
+    Dim j As Long
+    Dim n As Long
+    Dim Pass As Long
+
+    Dim Capacity As Long
+    Dim TaskCount As Long
+
+    Dim DetailCount As Long
+    Dim SummaryCount As Long
+    Dim ManualCount As Long
+    Dim ExternalCount As Long
+
+    Dim Found As Boolean
+
+    Dim FolderPath As String
+    Dim FullSource As String
+    Dim Stamp As String
+
+    Dim OriginalPath As String
+    Dim ExceptionPath As String
+
+    Dim Phase As String
+    Dim CurrentProject As String
+    Dim CurrentTask As String
+
+    Dim CurrentUID As Long
+
+    Dim Answer As VbMsgBoxResult
+
+    Dim PreviousCalculation As Long
+    Dim PreviousScreenUpdating As Boolean
+
+    Dim SettingsCaptured As Boolean
+    Dim ProcessingStarted As Boolean
+
+    Dim StartTime As Date
+    Dim EndTime As Date
+
+    Dim ElapsedSeconds As Long
+    Dim ElapsedText As String
+
+    Dim MessageText As String
+    Dim ResultStatus As String
+
+    Dim ResultIcon As VbMsgBoxStyle
+
+    Dim RowText As String
+    Dim CellText As String
+
+    Dim ExpectedText As String
+    Dim ObservedText As String
+
+    Dim ExpectedValue As Variant
+    Dim ObservedValue As Variant
+
+    Dim IsDateField As Boolean
+    Dim IsDifferent As Boolean
+
+    Dim ReportField As String
+
+    Dim ResourceName As String
+
+    Dim OperationName As String
+    Dim ErrorMessage As String
+    Dim FatalMessage As String
+
+    Dim ReportOpened As Boolean
+
+    Dim OriginalCount As Long
+    Dim RepairChanges As Long
+    Dim TotalRepairChanges As Long
+    Dim RepairPasses As Long
+
+    '========================================================
+    ' SECTION 6 - RESOURCE COUNTERS
+    '========================================================
+
+    Dim DeletedResources As Long
+    Dim RemainingResources As Long
+
+    Dim OriginalAssignments As Long
+    Dim RemainingAssignments As Long
+
+    Dim FixedCostsCleared As Long
+    Dim WorkFieldsCleared As Long
+
+    '========================================================
+    ' SECTION 7 - VALIDATION COUNTERS
+    '========================================================
+
+    Dim StartVariance As Long
+    Dim FinishVariance As Long
+
+    Dim ActualStartVariance As Long
+    Dim ActualFinishVariance As Long
+
+    Dim DurationVariance As Long
+    Dim ActualDurationVariance As Long
+    Dim RemainingDurationVariance As Long
+
+    Dim PercentVariance As Long
+    Dim PhysicalVariance As Long
+
+    Dim StopVariance As Long
+    Dim ResumeVariance As Long
+
+    Dim ConstraintVariance As Long
+    Dim LogicVariance As Long
+
+    Dim ModeVariance As Long
+    Dim TaskTypeVariance As Long
+    Dim CalendarVariance As Long
+
+    Dim BaselineVariance As Long
+    Dim BackupVariance As Long
+
+    Dim WorkVariance As Long
+    Dim CostVariance As Long
+
+    Dim ExceptionCount As Long
+    Dim OperationErrors As Long
+
+    Dim BackupCount As Long
+
+    '========================================================
+    ' SECTION 8 - INITIALIZATION
+    '========================================================
+
+    On Error GoTo FatalError
+
+    StartTime = Now
+
+    Phase = "Initialization"
+
+    Set SubFiles = New Collection
+    Set TargetFiles = New Collection
+
+    Set Seen = CreateObject("Scripting.Dictionary")
+
+    Seen.CompareMode = vbTextCompare
+
+    Set FSO = CreateObject("Scripting.FileSystemObject")
+
+    Set MasterFile = ActiveProject
+
+    If MasterFile Is Nothing Then
+
+        Err.Raise vbObjectError + 100, , _
+            "No active master schedule was found."
+
+    End If
+
+    If Len(MasterFile.Path) = 0 Then
+
+        Err.Raise vbObjectError + 101, , _
+            "The master schedule must have a local file path."
+
+    End If
+
+    If MasterFile.ReadOnly Then
+
+        Err.Raise vbObjectError + 102, , _
+            "The master schedule is read-only."
+
+    End If
+
+    If MasterFile.Subprojects.Count = 0 Then
+
+        Err.Raise vbObjectError + 103, , _
+            "The active project contains no subprojects."
+
+    End If
+
+    FolderPath = MasterFile.Path
+
+    If Not FSO.FolderExists(FolderPath) Then
+
+        Err.Raise vbObjectError + 104, , _
+            "The master project directory is not accessible."
+
+    End If
+
+    Stamp = Format$(Now, "yyyymmdd_hhnnss")
+
+    OriginalPath = FSO.BuildPath( _
+        FolderPath, _
+        "IMS_Original_" & Stamp & ".tsv")
+
+    ExceptionPath = FSO.BuildPath( _
+        FolderPath, _
+        "IMS_Exceptions_" & Stamp & ".tsv")
+
+    '========================================================
+    ' SECTION 9 - DEFINE REPORT FIELD NAMES
+    '========================================================
+
+    FieldNames(F_PROJECT) = "Project"
+    FieldNames(F_UID) = "Unique ID"
+    FieldNames(F_NAME) = "Task Name"
+
+    FieldNames(F_SUMMARY) = "Summary"
+    FieldNames(F_MANUAL) = "Manually Scheduled"
+    FieldNames(F_MILESTONE) = "Milestone"
+
+    FieldNames(F_START) = "Start"
+    FieldNames(F_FINISH) = "Finish"
+
+    FieldNames(F_ACTUALSTART) = "Actual Start"
+    FieldNames(F_ACTUALFINISH) = "Actual Finish"
+
+    FieldNames(F_DURATION) = "Duration Minutes"
+    FieldNames(F_ACTUALDURATION) = "Actual Duration Minutes"
+
+    FieldNames(F_REMAININGDURATION) = _
+        "Remaining Duration Minutes"
+
+    FieldNames(F_PERCENT) = "Percent Complete"
+    FieldNames(F_PHYSICAL) = "Physical Percent Complete"
+
+    FieldNames(F_STOP) = "Stop"
+    FieldNames(F_RESUME) = "Resume"
+
+    FieldNames(F_CONSTRAINTTYPE) = "Constraint Type"
+    FieldNames(F_CONSTRAINTDATE) = "Constraint Date"
+
+    FieldNames(F_PREDECESSORS) = "Predecessors"
+    FieldNames(F_SUCCESSORS) = "Successors"
+
+    FieldNames(F_TASKTYPE) = "Task Type"
+    FieldNames(F_EFFORT) = "Effort Driven"
+    FieldNames(F_CALENDAR) = "Task Calendar"
+
+    FieldNames(F_BASELINESTART) = "Baseline Start"
+    FieldNames(F_BASELINEFINISH) = "Baseline Finish"
+
+    FieldNames(F_WORK) = "Work Minutes"
+    FieldNames(F_ACTUALWORK) = "Actual Work Minutes"
+
+    FieldNames(F_REMAININGWORK) = _
+        "Remaining Work Minutes"
+
+    FieldNames(F_COST) = "Cost"
+    FieldNames(F_ACTUALCOST) = "Actual Cost"
+    FieldNames(F_REMAININGCOST) = "Remaining Cost"
+    FieldNames(F_FIXEDCOST) = "Fixed Cost"
+
+    FieldNames(F_ASSIGNMENTS) = "Assignment Count"
+
+    FieldNames(F_START8) = "Start8"
+    FieldNames(F_FINISH8) = "Finish8"
+
+    '========================================================
+    ' SECTION 10 - IDENTIFY LINKED SUBPROJECTS
+    '========================================================
+
+    Phase = "Identifying linked subprojects"
+
+    For Each sp In MasterFile.Subprojects
+
+        If Not sp.LinkToSource Then
+
+            Err.Raise vbObjectError + 110, , _
+                "An inserted subproject is not linked " & _
+                "to its original source."
+
+        End If
+
+        If Not sp.IsLoaded Then
+
+            Err.Raise vbObjectError + 111, , _
+                "A subproject is not loaded:" & _
+                vbCrLf & sp.Path
+
+        End If
+
+        If sp.ReadOnly Then
+
+            Err.Raise vbObjectError + 112, , _
+                "A subproject is read-only:" & _
+                vbCrLf & sp.Path
+
+        End If
+
+        FullSource = sp.Path
+
+        If Len(FullSource) = 0 Then
+
+            Err.Raise vbObjectError + 113, , _
+                "A subproject has no identifiable source path."
+
+        End If
+
+        If InStr(FullSource, ":") = 0 And _
+            Left$(FullSource, 2) <> "\\" Then
+
+            FullSource = FSO.BuildPath( _
+                FolderPath, FullSource)
+
+        End If
+
+        FullSource = FSO.GetAbsolutePathName(FullSource)
+
+        If Not FSO.FileExists(FullSource) Then
+
+            Err.Raise vbObjectError + 114, , _
+                "Subproject file not found:" & _
+                vbCrLf & FullSource
+
+        End If
+
+        If REQUIRE_SAME_DIRECTORY Then
+
+            If StrComp( _
+                FSO.GetParentFolderName(FullSource), _
+                FSO.GetAbsolutePathName(FolderPath), _
+                vbTextCompare) <> 0 Then
+
+                Err.Raise vbObjectError + 115, , _
+                    "Subproject is outside the offline " & _
+                    "working directory:" & _
+                    vbCrLf & FullSource
+
+            End If
+
+        End If
+
+        Found = False
+
+        Set p = Nothing
+
+        For Each q In Application.Projects
+
+            If StrComp(q.FullName, FullSource, _
+                vbTextCompare) = 0 Then
+
+                Set p = q
+
+                Found = True
+
+                Exit For
+
+            End If
+
+        Next q
+
+        If Not Found Then
+
+            Err.Raise vbObjectError + 116, , _
+                "Open the following source project in " & _
+                "the same Microsoft Project instance " & _
+                "and rerun the macro:" & _
+                vbCrLf & FullSource
+
+        End If
+
+        If p.ReadOnly Then
+
+            Err.Raise vbObjectError + 117, , _
+                "Source project is read-only:" & _
+                vbCrLf & p.Name
+
+        End If
+
+        If p.Subprojects.Count > 0 Then
+
+            Err.Raise vbObjectError + 118, , _
+                "Nested subprojects were detected:" & _
+                vbCrLf & p.Name & vbCrLf & _
+                "This version supports one master level."
+
+        End If
+
+        If Not Seen.Exists(FullSource) Then
+
+            Seen.Add FullSource, True
+
+            SubFiles.Add p
+            TargetFiles.Add p
+
+            Capacity = Capacity + p.Tasks.Count
+
+        End If
+
+    Next sp
+
+    If SubFiles.Count = 0 Then
+
+        Err.Raise vbObjectError + 119, , _
+            "No editable subprojects were identified."
+
+    End If
+
+    If Capacity = 0 Then
+
+        Err.Raise vbObjectError + 120, , _
+            "No subproject activities were identified."
+
+    End If
+
+    'Master is included for resource removal only.
+
+    TargetFiles.Add MasterFile
+
+    '========================================================
+    ' SECTION 11 - USER CONFIRMATION
+    '========================================================
+
+    MessageText = "IMS RESOURCE REMOVAL V3.1"
+
+    MessageText = MessageText & vbCrLf & vbCrLf
+
+    MessageText = MessageText & _
+        "Master: " & MasterFile.Name & vbCrLf
+
+    MessageText = MessageText & _
+        "Subprojects: " & SubFiles.Count & vbCrLf
+
+    MessageText = MessageText & _
+        "Task capacity: " & _
+        Format$(Capacity, "#,##0") & vbCrLf & vbCrLf
+
+    MessageText = MessageText & _
+        "Working directory:" & vbCrLf & _
+        FolderPath & vbCrLf & vbCrLf
+
+    MessageText = MessageText & _
+        "This macro will:" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Export original scheduling information" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Overwrite Start8 and Finish8" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Disconnect local resource sharing" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Delete resource records" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Remove current work and fixed costs" & vbCrLf
+
+    MessageText = MessageText & _
+        "- Recalculate and validate the IMS" & vbCrLf
+
+    MessageText = MessageText & vbCrLf & _
+        "Confirm that OFFLINE copies are being used," & _
+        vbCrLf & "including the resource pool." & vbCrLf
+
+    MessageText = MessageText & vbCrLf & _
+        "No project files will be saved or closed." & _
+        vbCrLf & vbCrLf & "Continue?"
+
+    Answer = MsgBox( _
+        MessageText, _
+        vbYesNo + vbQuestion + vbDefaultButton2, _
+        "IMS Resource Removal")
+
+    If Answer <> vbYes Then Exit Sub
+
+    '========================================================
+    ' SECTION 12 - CAPTURE APPLICATION SETTINGS
+    '========================================================
+
+    Phase = "Capturing application settings"
+
+    PreviousCalculation = Application.Calculation
+
+    PreviousScreenUpdating = Application.ScreenUpdating
+
+    SettingsCaptured = True
+
+    Application.ScreenUpdating = False
+
+    '========================================================
+    ' SECTION 13 - CREATE OUTPUT REPORTS
+    '========================================================
+
+    Phase = "Creating output reports"
+
+    Set ExceptionReport = FSO.CreateTextFile( _
+        ExceptionPath, False, True)
+
+    ReportOpened = True
+
+    ExceptionReport.WriteLine _
+        "Project" & vbTab & _
+        "Unique ID" & vbTab & _
+        "Task Name" & vbTab & _
+        "Field" & vbTab & _
+        "Original / Expected" & vbTab & _
+        "Final / Observed"
+
+    If EXPORT_ORIGINAL Then
+
+        Set OriginalReport = FSO.CreateTextFile( _
+            OriginalPath, False, True)
+
+        RowText = ""
+
+        For j = 0 To LAST_FIELD
+
+            If j > 0 Then RowText = RowText & vbTab
+
+            RowText = RowText & FieldNames(j)
+
+        Next j
+
+        OriginalReport.WriteLine RowText
+
+    End If
+
+    '========================================================
+    ' SECTION 14 - ALLOCATE MEMORY
+    '========================================================
+
+    Phase = "Allocating schedule snapshot memory"
+
+    ReDim Snap(0 To LAST_FIELD, 1 To Capacity)
+
+    ReDim TaskRefs(1 To Capacity)
+
+    '========================================================
+    ' SECTION 15 - CAPTURE ORIGINAL SCHEDULE
+    '========================================================
+
+    Phase = "Capturing original schedule"
+
+    For Each p In SubFiles
+
+        CurrentProject = p.Name
+
+        For Each t In p.Tasks
+
+            If Not t Is Nothing Then
+
+                If t.ExternalTask Then
+
+                    ExternalCount = ExternalCount + 1
+
+                Else
+
+                    TaskCount = TaskCount + 1
+
+                    n = TaskCount
+
+                    Set TaskRefs(n) = t
+
+                    CurrentTask = t.Name
+                    CurrentUID = t.UniqueID
+
+                    GoSub ReadTaskValues
+
+                    For j = 0 To LAST_FIELD
+
+                        Snap(j, n) = CurrentValues(j)
+
+                    Next j
+
+                    If t.Summary Then
+
+                        SummaryCount = SummaryCount + 1
+
+                    Else
+
+                        DetailCount = DetailCount + 1
+
+                    End If
+
+                    If t.Manual Then
+
+                        ManualCount = ManualCount + 1
+
+                    End If
+
+                    OriginalAssignments = _
+                        OriginalAssignments + _
+                        t.Assignments.Count
+
+                    '----------------------------------------
+                    ' Export original scheduling information
+                    '----------------------------------------
+
+                    If EXPORT_ORIGINAL Then
+
+                        RowText = ""
+
+                        For j = 0 To LAST_FIELD
+
+                            If j > 0 Then
+
+                                RowText = RowText & vbTab
+
+                            End If
+
+                            ExpectedValue = Snap(j, n)
+
+                            GoSub FormatReportValue
+
+                            RowText = RowText & CellText
+
+                        Next j
+
+                        OriginalReport.WriteLine RowText
+
+                        OriginalCount = OriginalCount + 1
+
+                    End If
+
+                End If
+
+            End If
+
+        Next t
+
+    Next p
+
+    If TaskCount = 0 Then
+
+        Err.Raise vbObjectError + 130, , _
+            "No eligible activities were captured."
+
+    End If
+
+    If EXPORT_ORIGINAL Then
+
+        OriginalReport.Close
+
+        Set OriginalReport = Nothing
+
+        If OriginalCount <> TaskCount Then
+
+            Err.Raise vbObjectError + 131, , _
+                "The original schedule export is incomplete."
+
+        End If
+
+    End If
+
+    '========================================================
+    ' SECTION 16 - DISABLE AUTOMATIC CALCULATION
+    '========================================================
+
+    Phase = "Disabling automatic calculation"
+
+    Application.Calculation = pjManual
+
+    ProcessingStarted = True
+
+    '========================================================
+    ' SECTION 17 - POPULATE START8 AND FINISH8
+    '========================================================
+
+    Phase = "Backing up Start and Finish dates"
+
+    If BACKUP_DATES Then
+
+        For n = 1 To TaskCount
+
+            Set t = TaskRefs(n)
+
+            CurrentProject = Snap(F_PROJECT, n)
+            CurrentTask = Snap(F_NAME, n)
+            CurrentUID = Snap(F_UID, n)
+
+            If Not CBool(Snap(F_SUMMARY, n)) Then
+
+                If IsDate(Snap(F_START, n)) Then
+
+                    t.Start8 = Snap(F_START, n)
+
+                    If Not IsDate(t.Start8) Then
+
+                        Err.Raise vbObjectError + 140, , _
+                            "Start8 could not be populated."
+
+                    End If
+
+                    If CDbl(CDate(t.Start8)) <> _
+                        CDbl(CDate(Snap(F_START, n))) Then
+
+                        Err.Raise vbObjectError + 141, , _
+                            "Start8 verification failed."
+
+                    End If
+
+                End If
+
+                If IsDate(Snap(F_FINISH, n)) Then
+
+                    t.Finish8 = Snap(F_FINISH, n)
+
+                    If Not IsDate(t.Finish8) Then
+
+                        Err.Raise vbObjectError + 142, , _
+                            "Finish8 could not be populated."
+
+                    End If
+
+                    If CDbl(CDate(t.Finish8)) <> _
+                        CDbl(CDate(Snap(F_FINISH, n))) Then
+
+                        Err.Raise vbObjectError + 143, , _
+                            "Finish8 verification failed."
+
+                    End If
+
+                End If
+
+                BackupCount = BackupCount + 1
+
+            End If
+
+        Next n
+
+    End If
+
+    '========================================================
+    ' SECTION 18 - DISCONNECT LOCAL RESOURCE SHARING
+    '
+    ' All target projects are disconnected before resource
+    ' deletion begins.
+    '
+    ' The standalone resource pool is not added to the
+    ' deletion collection.
+    '========================================================
+
+    Phase = "Disconnecting local resource sharing"
+
+    CurrentTask = ""
+    CurrentUID = 0
+
+    If DISCONNECT_SHARING Then
+
+        For Each p In TargetFiles
+
+            CurrentProject = p.Name
+
+            p.Activate
+
+            If StrComp(ActiveProject.FullName, _
+                p.FullName, vbTextCompare) <> 0 Then
+
+                Err.Raise vbObjectError + 150, , _
+                    "Could not activate the correct project."
+
+            End If
+
+            If Not Application.ResourceSharing( _
+                Share:=False) Then
+
+                Err.Raise vbObjectError + 151, , _
+                    "Resource sharing could not be disabled " & _
+                    "for " & p.Name
+
+            End If
+
+        Next p
+
+    Else
+
+        Err.Raise vbObjectError + 152, , _
+            "Resource sharing disconnection is required " & _
+            "before resource deletion in this version."
+
+    End If
+
+    MasterFile.Activate
+
+    '========================================================
+    ' SECTION 19 - DELETE ALL RESOURCE RECORDS
+    '
+    ' Reverse iteration prevents changes in collection
+    ' indexing from skipping resource records.
+    '========================================================
+
+    Phase = "Deleting resource records"
+
+    For Each p In TargetFiles
+
+        CurrentProject = p.Name
+
+        p.Activate
+
+        If StrComp(ActiveProject.FullName, _
+            p.FullName, vbTextCompare) <> 0 Then
+
+            Err.Raise vbObjectError + 160, , _
+                "Resource deletion target could not be verified."
+
+        End If
+
+        For i = p.Resources.Count To 1 Step -1
+
+            Set r = Nothing
+
+            Set r = p.Resources(i)
+
+            If Not r Is Nothing Then
+
+                ResourceName = r.Name
+
+                CurrentTask = ResourceName
+                CurrentUID = 0
+
+                OperationName = "Resource deletion"
+
+                On Error Resume Next
+
+                Err.Clear
+
+                r.Delete
+
+                If Err.Number <> 0 Then
+
+                    ErrorMessage = Err.Description
+
+                    Err.Clear
+
+                    On Error GoTo FatalError
+
+                    OperationErrors = OperationErrors + 1
+
+                    ReportField = OperationName
+
+                    ExpectedText = "Resource deleted"
+                    ObservedText = ErrorMessage
+
+                    GoSub WriteException
+
+                Else
+
+                    On Error GoTo FatalError
+
+                    DeletedResources = DeletedResources + 1
+
+                End If
+
+            End If
+
+        Next i
+
+    Next p
+
+    MasterFile.Activate
+
+    '========================================================
+    ' SECTION 20 - CLEAR RESIDUAL WORK AND FIXED COSTS
+    '========================================================
+
+    Phase = "Clearing residual work and fixed costs"
+
+    For n = 1 To TaskCount
+
+        Set t = TaskRefs(n)
+
+        CurrentProject = Snap(F_PROJECT, n)
+        CurrentTask = Snap(F_NAME, n)
+        CurrentUID = Snap(F_UID, n)
+
+        '----------------------------------------------------
+        ' CLEAR TASK FIXED COSTS
+        '----------------------------------------------------
+
+        If REMOVE_FIXED_COSTS Then
+
+            If t.FixedCost <> 0 Then
+
+                OperationName = "Clear Fixed Cost"
+
+                On Error Resume Next
+
+                Err.Clear
+
+                t.FixedCost = 0
+
+                If Err.Number <> 0 Then
+
+                    ErrorMessage = Err.Description
+
+                    Err.Clear
+
+                    On Error GoTo FatalError
+
+                    OperationErrors = OperationErrors + 1
+
+                    ReportField = OperationName
+
+                    ExpectedText = "0"
+                    ObservedText = ErrorMessage
+
+                    GoSub WriteException
+
+                Else
+
+                    On Error GoTo FatalError
+
+                    FixedCostsCleared = FixedCostsCleared + 1
+
+                End If
+
+            End If
+
+        End If
+
+        '----------------------------------------------------
+        ' CLEAR RESIDUAL WORK
+        '----------------------------------------------------
+
+        If REMOVE_RESIDUAL_WORK Then
+
+            If Not t.Summary Then
+
+                If t.Assignments.Count = 0 Then
+
+                    For j = F_WORK To F_REMAININGWORK
+
+                        Select Case j
+
+                            Case F_WORK
+
+                                ObservedValue = t.Work
+
+                            Case F_ACTUALWORK
+
+                                ObservedValue = t.ActualWork
+
+                            Case F_REMAININGWORK
+
+                                ObservedValue = t.RemainingWork
+
+                        End Select
+
+                        If ObservedValue <> 0 Then
+
+                            OperationName = _
+                                "Clear " & FieldNames(j)
+
+                            On Error Resume Next
+
+                            Err.Clear
+
+                            Select Case j
+
+                                Case F_WORK
+
+                                    t.Work = 0
+
+                                Case F_ACTUALWORK
+
+                                    t.ActualWork = 0
+
+                                Case F_REMAININGWORK
+
+                                    t.RemainingWork = 0
+
+                            End Select
+
+                            If Err.Number <> 0 Then
+
+                                ErrorMessage = Err.Description
+
+                                Err.Clear
+
+                                On Error GoTo FatalError
+
+                                OperationErrors = _
+                                    OperationErrors + 1
+
+                                ReportField = OperationName
+
+                                ExpectedText = "0"
+
+                                ObservedText = ErrorMessage
+
+                                GoSub WriteException
+
+                            Else
+
+                                On Error GoTo FatalError
+
+                                WorkFieldsCleared = _
+                                    WorkFieldsCleared + 1
+
+                            End If
+
+                        End If
+
+                    Next j
+
+                End If
+
+            End If
+
+        End If
+
+    Next n
+
+    '========================================================
+    ' SECTION 21 - INITIAL IMS RECALCULATION
+    '========================================================
+
+    Phase = "Initial IMS recalculation"
+
+    MasterFile.Activate
+
+    If Not Application.CalculateAll Then
+
+        Err.Raise vbObjectError + 170, , _
+            "Initial IMS recalculation failed."
+
+    End If
+
+    '========================================================
+    ' SECTION 22 - SCHEDULE RECONCILIATION
+    '
+    ' No forecast Start or Finish dates are written.
+    ' No constraint dates or types are written.
+    ' No predecessor or successor fields are written.
+    ' No task calendars are modified.
+    '========================================================
+
+    For Pass = 1 To MAX_REPAIR_PASSES
+
+        Phase = "Schedule reconciliation pass " & Pass
+
+        RepairPasses = Pass
+
+        RepairChanges = 0
+
+        For n = 1 To TaskCount
+
+            Set t = TaskRefs(n)
+
+            CurrentProject = Snap(F_PROJECT, n)
+            CurrentTask = Snap(F_NAME, n)
+            CurrentUID = Snap(F_UID, n)
+
+            If Snap(F_SUMMARY, n) Then
+
+                GoTo NextRepairTask
+
+            End If
+
+            If Snap(F_MANUAL, n) Then
+
+                GoTo NextRepairTask
+
+            End If
+
+            If t.UniqueID <> Snap(F_UID, n) Then
+
+                Err.Raise vbObjectError + 180, , _
+                    "Task identity changed during processing."
+
+            End If
+
+            On Error GoTo RepairError
+
+            '------------------------------------------------
+            ' RESTORE ACTUAL START WHEN ORIGINALLY PRESENT
+            '------------------------------------------------
+
+            OperationName = "Restore Actual Start"
+
+            If IsDate(Snap(F_ACTUALSTART, n)) Then
+
+                IsDifferent = False
+
+                If Not IsDate(t.ActualStart) Then
+
+                    IsDifferent = True
+
+                Else
+
+                    If CDbl(CDate(t.ActualStart)) <> _
+                        CDbl(CDate( _
+                        Snap(F_ACTUALSTART, n))) Then
+
+                        IsDifferent = True
+
+                    End If
+
+                End If
+
+                If IsDifferent Then
+
+                    t.ActualStart = Snap(F_ACTUALSTART, n)
+
+                    RepairChanges = RepairChanges + 1
+
+                End If
+
+            End If
+
+            '------------------------------------------------
+            ' COMPLETED ACTIVITIES
+            '------------------------------------------------
+
+            If IsDate(Snap(F_ACTUALFINISH, n)) Then
+
+                OperationName = "Restore Actual Finish"
+
+                IsDifferent = False
+
+                If Not IsDate(t.ActualFinish) Then
+
+                    IsDifferent = True
+
+                Else
+
+                    If CDbl(CDate(t.ActualFinish)) <> _
+                        CDbl(CDate( _
+                        Snap(F_ACTUALFINISH, n))) Then
+
+                        IsDifferent = True
+
+                    End If
+
+                End If
+
+                If IsDifferent Then
+
+                    t.ActualFinish = _
+                        Snap(F_ACTUALFINISH, n)
+
+                    RepairChanges = RepairChanges + 1
+
+                End If
+
+            '------------------------------------------------
+            ' IN-PROGRESS ACTIVITIES
+            '------------------------------------------------
+
+            ElseIf IsDate(Snap(F_ACTUALSTART, n)) Then
+
+                OperationName = "Restore Actual Duration"
+
+                If t.ActualDuration <> _
+                    Snap(F_ACTUALDURATION, n) Then
+
+                    t.ActualDuration = _
+                        Snap(F_ACTUALDURATION, n)
+
+                    RepairChanges = RepairChanges + 1
+
+                End If
+
+                OperationName = "Restore Remaining Duration"
+
+                If t.RemainingDuration <> _
+                    Snap(F_REMAININGDURATION, n) Then
+
+                    t.RemainingDuration = _
+                        Snap(F_REMAININGDURATION, n)
+
+                    RepairChanges = RepairChanges + 1
+
+                End If
+
+            '------------------------------------------------
+            ' NOT-STARTED ACTIVITIES
+            '------------------------------------------------
+
+            Else
+
+                OperationName = "Restore Duration"
+
+                If t.Duration <> Snap(F_DURATION, n) Then
+
+                    t.Duration = Snap(F_DURATION, n)
+
+                    RepairChanges = RepairChanges + 1
+
+                End If
+
+            End If
+
+            '------------------------------------------------
+            ' RESTORE PHYSICAL PROGRESS
+            '------------------------------------------------
+
+            OperationName = "Restore Physical Percent Complete"
+
+            If t.PhysicalPercentComplete <> _
+                Snap(F_PHYSICAL, n) Then
+
+                t.PhysicalPercentComplete = _
+                    Snap(F_PHYSICAL, n)
+
+                RepairChanges = RepairChanges + 1
+
+            End If
+
+NextRepairTask:
+
+            On Error GoTo FatalError
+
+        Next n
+
+        TotalRepairChanges = _
+            TotalRepairChanges + RepairChanges
+
+        Phase = "Recalculation after repair pass " & Pass
+
+        If Not Application.CalculateAll Then
+
+            Err.Raise vbObjectError + 181, , _
+                "Recalculation failed during reconciliation."
+
+        End If
+
+        If RepairChanges = 0 Then Exit For
+
+    Next Pass
+
+    '========================================================
+    ' SECTION 23 - RESTORE CALCULATION MODE
+    '========================================================
+
+    Phase = "Restoring calculation mode"
+
+    Application.Calculation = PreviousCalculation
+
+    MasterFile.Activate
+
+    If Not Application.CalculateAll Then
+
+        Err.Raise vbObjectError + 190, , _
+            "Final IMS recalculation failed."
+
+    End If
+
+    '========================================================
+    ' SECTION 24 - FINAL SCHEDULE VALIDATION
+    '========================================================
+
+    Phase = "Validating final schedule"
+
+    For n = 1 To TaskCount
+
+        Set t = TaskRefs(n)
+
+        CurrentProject = Snap(F_PROJECT, n)
+        CurrentTask = Snap(F_NAME, n)
+        CurrentUID = Snap(F_UID, n)
+
+        If t.UniqueID <> Snap(F_UID, n) Then
+
+            Err.Raise vbObjectError + 200, , _
+                "Task identity validation failed."
+
+        End If
+
+        GoSub ReadTaskValues
+
+        RemainingAssignments = _
+            RemainingAssignments + _
+            t.Assignments.Count
+
+        For j = F_NAME To LAST_FIELD
+
+            ExpectedValue = Snap(j, n)
+
+            ObservedValue = CurrentValues(j)
+
+            IsDifferent = False
+
+            IsDateField = False
+
+            '------------------------------------------------
+            ' DEFINE EXPECTED ZERO-VALUE FIELDS
+            '------------------------------------------------
+
+            Select Case j
+
+                Case F_WORK, _
+                     F_ACTUALWORK, _
+                     F_REMAININGWORK, _
+                     F_COST, _
+                     F_ACTUALCOST, _
+                     F_REMAININGCOST, _
+                     F_FIXEDCOST, _
+                     F_ASSIGNMENTS
+
+                    ExpectedValue = 0
+
+            End Select
+
+            '------------------------------------------------
+            ' VERIFY START8 AND FINISH8
+            '------------------------------------------------
+
+            If j = F_START8 Or j = F_FINISH8 Then
+
+                If Not BACKUP_DATES Then
+
+                    GoTo NextValidationField
+
+                End If
+
+                If Snap(F_SUMMARY, n) Then
+
+                    GoTo NextValidationField
+
+                End If
+
+                If j = F_START8 Then
+
+                    ExpectedValue = Snap(F_START, n)
+
+                Else
+
+                    ExpectedValue = Snap(F_FINISH, n)
+
+                End If
+
+                If Not IsDate(ExpectedValue) Then
+
+                    GoTo NextValidationField
+
+                End If
+
+            End If
+
+            '------------------------------------------------
+            ' IDENTIFY DATE FIELDS
+            '------------------------------------------------
+
+            Select Case j
+
+                Case F_START, _
+                     F_FINISH, _
+                     F_ACTUALSTART, _
+                     F_ACTUALFINISH, _
+                     F_STOP, _
+                     F_RESUME, _
+                     F_CONSTRAINTDATE, _
+                     F_BASELINESTART, _
+                     F_BASELINEFINISH, _
+                     F_START8, _
+                     F_FINISH8
+
+                    IsDateField = True
+
+            End Select
+
+            '------------------------------------------------
+            ' COMPARE ORIGINAL AND FINAL VALUES
+            '------------------------------------------------
+
+            If IsNull(ExpectedValue) Or _
+                IsNull(ObservedValue) Then
+
+                If IsNull(ExpectedValue) And _
+                    IsNull(ObservedValue) Then
+
+                    IsDifferent = False
+
+                Else
+
+                    IsDifferent = True
+
+                End If
+
+            ElseIf IsDateField Then
+
+                If IsDate(ExpectedValue) And _
+                    IsDate(ObservedValue) Then
+
+                    IsDifferent = _
+                        (CDbl(CDate(ExpectedValue)) <> _
+                         CDbl(CDate(ObservedValue)))
+
+                ElseIf Not IsDate(ExpectedValue) And _
+                    Not IsDate(ObservedValue) Then
+
+                    IsDifferent = _
+                        (CStr(ExpectedValue) <> _
+                         CStr(ObservedValue))
+
+                Else
+
+                    IsDifferent = True
+
+                End If
+
+            Else
+
+                IsDifferent = _
+                    (CStr(ExpectedValue) <> _
+                     CStr(ObservedValue))
+
+            End If
+
+            '------------------------------------------------
+            ' RECORD FIELD VARIANCES
+            '------------------------------------------------
+
+            If IsDifferent Then
+
+                Select Case j
+
+                    Case F_START
+
+                        StartVariance = StartVariance + 1
+
+                    Case F_FINISH
+
+                        FinishVariance = FinishVariance + 1
+
+                    Case F_ACTUALSTART
+
+                        ActualStartVariance = _
+                            ActualStartVariance + 1
+
+                    Case F_ACTUALFINISH
+
+                        ActualFinishVariance = _
+                            ActualFinishVariance + 1
+
+                    Case F_DURATION
+
+                        DurationVariance = _
+                            DurationVariance + 1
+
+                    Case F_ACTUALDURATION
+
+                        ActualDurationVariance = _
+                            ActualDurationVariance + 1
+
+                    Case F_REMAININGDURATION
+
+                        RemainingDurationVariance = _
+                            RemainingDurationVariance + 1
+
+                    Case F_PERCENT
+
+                        PercentVariance = PercentVariance + 1
+
+                    Case F_PHYSICAL
+
+                        PhysicalVariance = PhysicalVariance + 1
+
+                    Case F_STOP
+
+                        StopVariance = StopVariance + 1
+
+                    Case F_RESUME
+
+                        ResumeVariance = ResumeVariance + 1
+
+                    Case F_CONSTRAINTTYPE, _
+                         F_CONSTRAINTDATE
+
+                        ConstraintVariance = _
+                            ConstraintVariance + 1
+
+                    Case F_PREDECESSORS, _
+                         F_SUCCESSORS
+
+                        LogicVariance = LogicVariance + 1
+
+                    Case F_MANUAL
+
+                        ModeVariance = ModeVariance + 1
+
+                    Case F_TASKTYPE, _
+                         F_EFFORT, _
+                         F_MILESTONE
+
+                        TaskTypeVariance = _
+                            TaskTypeVariance + 1
+
+                    Case F_CALENDAR
+
+                        CalendarVariance = _
+                            CalendarVariance + 1
+
+                    Case F_BASELINESTART, _
+                         F_BASELINEFINISH
+
+                        BaselineVariance = _
+                            BaselineVariance + 1
+
+                    Case F_START8, _
+                         F_FINISH8
+
+                        BackupVariance = BackupVariance + 1
+
+                    Case F_WORK, _
+                         F_ACTUALWORK, _
+                         F_REMAININGWORK
+
+                        WorkVariance = WorkVariance + 1
+
+                    Case F_COST, _
+                         F_ACTUALCOST, _
+                         F_REMAININGCOST, _
+                         F_FIXEDCOST
+
+                        CostVariance = CostVariance + 1
+
+                End Select
+
+                ReportField = FieldNames(j)
+
+                GoSub FormatReportValue
+
+                ExpectedText = CellText
+
+                ExpectedValue = ObservedValue
+
+                GoSub FormatReportValue
+
+                ObservedText = CellText
+
+                GoSub WriteException
+
+            End If
+
+NextValidationField:
+
+        Next j
+
+    Next n
+
+    '========================================================
+    ' SECTION 25 - VERIFY RESOURCE SHEETS ARE EMPTY
+    '========================================================
+
+    Phase = "Validating resource sheets"
+
+    For Each p In TargetFiles
+
+        CurrentProject = p.Name
+
+        For Each r In p.Resources
+
+            If Not r Is Nothing Then
+
+                RemainingResources = _
+                    RemainingResources + 1
+
+                CurrentUID = 0
+                CurrentTask = r.Name
+
+                ReportField = "Resource record remains"
+
+                ExpectedText = "Deleted"
+                ObservedText = "Present"
+
+                GoSub WriteException
+
+            End If
+
+        Next r
+
+    Next p
+
+    '========================================================
+    ' SECTION 26 - COMPLETE OUTPUT REPORTS
+    '========================================================
+
+    Phase = "Completing output reports"
+
+    If Not ExceptionReport Is Nothing Then
+
+        ExceptionReport.Close
+
+        Set ExceptionReport = Nothing
+
+    End If
+
+    ReportOpened = False
+
+    '========================================================
+    ' SECTION 27 - RESTORE APPLICATION SETTINGS
+    '========================================================
+
+    Phase = "Restoring application settings"
+
+    Application.Calculation = PreviousCalculation
+
+    Application.ScreenUpdating = PreviousScreenUpdating
+
+    MasterFile.Activate
+
+    SettingsCaptured = False
+
+    '========================================================
+    ' SECTION 28 - CALCULATE ELAPSED TIME
+    '========================================================
+
+    EndTime = Now
+
+    ElapsedSeconds = DateDiff("s", StartTime, EndTime)
+
+    ElapsedText = _
+        Format$(ElapsedSeconds \ 3600, "00") & ":" & _
+        Format$((ElapsedSeconds Mod 3600) \ 60, "00") & ":" & _
+        Format$(ElapsedSeconds Mod 60, "00")
+
+    '========================================================
+    ' SECTION 29 - DETERMINE FINAL STATUS
+    '========================================================
+
+    If ExceptionCount = 0 And _
+        OperationErrors = 0 And _
+        RemainingResources = 0 And _
+        RemainingAssignments = 0 Then
+
+        ResultStatus = "VALIDATION PASSED"
+
+        ResultIcon = vbInformation
+
+    Else
+
+        ResultStatus = "REVIEW REQUIRED"
+
+        ResultIcon = vbExclamation
+
+    End If
+
+    '========================================================
+    ' SECTION 30 - COMPLETION DASHBOARD
+    '========================================================
+
+    MessageText = "IMS RESOURCE REMOVAL V3.1" & vbCrLf
+
+    MessageText = MessageText & _
+        ResultStatus & vbCrLf & vbCrLf
+
+    MessageText = MessageText & _
+        "Subprojects: " & SubFiles.Count & vbCrLf
+
+    MessageText = MessageText & _
+        "Total tasks: " & _
+        Format$(TaskCount, "#,##0") & vbCrLf
+
+    MessageText = MessageText & _
+        "Detail tasks: " & _
+        Format$(DetailCount, "#,##0") & vbCrLf
+
+    MessageText = MessageText & _
+        "Summary tasks: " & _
+        Format$(SummaryCount, "#,##0") & vbCrLf
+
+    MessageText = MessageText & _
+        "Manual tasks: " & ManualCount & vbCrLf
+
+    MessageText = MessageText & vbCrLf
+
+    MessageText = MessageText & _
+        "Original assignments: " & _
+        Format$(OriginalAssignments, "#,##0") & vbCrLf
+
+    MessageText = MessageText & _
+        "Remaining assignments: " & _
+        RemainingAssignments & vbCrLf
+
+    MessageText = MessageText & _
+        "Resources deleted: " & _
+        DeletedResources & vbCrLf
+
+    MessageText = MessageText & _
+        "Resources remaining: " & _
+        RemainingResources & vbCrLf
+
+    MessageText = MessageText & vbCrLf
+
+    MessageText = MessageText & _
+        "Start variances: " & StartVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Finish variances: " & FinishVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Actual Start variances: " & _
+        ActualStartVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Actual Finish variances: " & _
+        ActualFinishVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Duration variances: " & _
+        DurationVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Actual Duration variances: " & _
+        ActualDurationVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Remaining Duration variances: " & _
+        RemainingDurationVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Progress variances: " & _
+        (PercentVariance + PhysicalVariance) & vbCrLf
+
+    MessageText = MessageText & _
+        "Stop / Resume variances: " & _
+        (StopVariance + ResumeVariance) & vbCrLf
+
+    MessageText = MessageText & _
+        "Constraint variances: " & _
+        ConstraintVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Logic variances: " & _
+        LogicVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Baseline date variances: " & _
+        BaselineVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Date backup variances: " & _
+        BackupVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Nonzero work fields: " & _
+        WorkVariance & vbCrLf
+
+    MessageText = MessageText & _
+        "Nonzero cost fields: " & _
+        CostVariance & vbCrLf
+
+    MessageText = MessageText & vbCrLf
+
+    MessageText = MessageText & _
+        "Repair passes: " & RepairPasses & vbCrLf
+
+    MessageText = MessageText & _
+        "Operation errors: " & _
+        OperationErrors & vbCrLf
+
+    MessageText = MessageText & _
+        "Total exception rows: " & _
+        ExceptionCount & vbCrLf
+
+    MessageText = MessageText & _
+        "Elapsed time: " & ElapsedText & vbCrLf
+
+    MessageText = MessageText & vbCrLf
+
+    MessageText = MessageText & _
+        "Reports are in the master directory." & vbCrLf
+
+    MessageText = MessageText & _
+        "Projects remain open for review."
+
+    MsgBox MessageText, ResultIcon, _
+        "IMS Resource Removal V3.1"
+
+    '========================================================
+    ' SECTION 31 - RELEASE MEMORY
+    '========================================================
+
+    Erase Snap
+    Erase TaskRefs
+
+    Set t = Nothing
+    Set r = Nothing
+    Set p = Nothing
+    Set q = Nothing
+    Set sp = Nothing
+
+    Set Seen = Nothing
+    Set FSO = Nothing
+
+    Set SubFiles = Nothing
+    Set TargetFiles = Nothing
+
+    Set MasterFile = Nothing
+
+    Exit Sub
+
+    '========================================================
+    ' INTERNAL ROUTINE A - READ CURRENT TASK VALUES
+    '
+    ' This is an internal GoSub label, not another macro.
+    '========================================================
+
+ReadTaskValues:
+
+    CurrentValues(F_PROJECT) = CurrentProject
+
+    CurrentValues(F_UID) = t.UniqueID
+
+    CurrentValues(F_NAME) = t.Name
+
+    CurrentValues(F_SUMMARY) = t.Summary
+
+    CurrentValues(F_MANUAL) = t.Manual
+
+    CurrentValues(F_MILESTONE) = t.Milestone
+
+    CurrentValues(F_START) = t.Start
+
+    CurrentValues(F_FINISH) = t.Finish
+
+    CurrentValues(F_ACTUALSTART) = t.ActualStart
+
+    CurrentValues(F_ACTUALFINISH) = t.ActualFinish
+
+    CurrentValues(F_DURATION) = t.Duration
+
+    CurrentValues(F_ACTUALDURATION) = t.ActualDuration
+
+    CurrentValues(F_REMAININGDURATION) = _
+        t.RemainingDuration
+
+    CurrentValues(F_PERCENT) = t.PercentComplete
+
+    CurrentValues(F_PHYSICAL) = _
+        t.PhysicalPercentComplete
+
+    CurrentValues(F_STOP) = t.Stop
+
+    CurrentValues(F_RESUME) = t.Resume
+
+    CurrentValues(F_CONSTRAINTTYPE) = t.ConstraintType
+
+    CurrentValues(F_CONSTRAINTDATE) = t.ConstraintDate
+
+    CurrentValues(F_PREDECESSORS) = t.Predecessors
+
+    CurrentValues(F_SUCCESSORS) = t.Successors
+
+    CurrentValues(F_TASKTYPE) = t.Type
+
+    CurrentValues(F_EFFORT) = t.EffortDriven
+
+    CurrentValues(F_CALENDAR) = t.Calendar
+
+    CurrentValues(F_BASELINESTART) = t.BaselineStart
+
+    CurrentValues(F_BASELINEFINISH) = t.BaselineFinish
+
+    CurrentValues(F_WORK) = t.Work
+
+    CurrentValues(F_ACTUALWORK) = t.ActualWork
+
+    CurrentValues(F_REMAININGWORK) = t.RemainingWork
+
+    CurrentValues(F_COST) = t.Cost
+
+    CurrentValues(F_ACTUALCOST) = t.ActualCost
+
+    CurrentValues(F_REMAININGCOST) = t.RemainingCost
+
+    CurrentValues(F_FIXEDCOST) = t.FixedCost
+
+    CurrentValues(F_ASSIGNMENTS) = t.Assignments.Count
+
+    CurrentValues(F_START8) = t.Start8
+
+    CurrentValues(F_FINISH8) = t.Finish8
+
+    Return
+
+    '========================================================
+    ' INTERNAL ROUTINE B - FORMAT REPORT VALUES
+    '========================================================
+
+FormatReportValue:
+
+    CellText = ""
+
+    If IsNull(ExpectedValue) Or _
+        IsEmpty(ExpectedValue) Then
+
+        CellText = ""
+
+    ElseIf IsError(ExpectedValue) Then
+
+        CellText = "#ERROR"
+
+    Else
+
+        Select Case j
+
+            Case F_START, _
+                 F_FINISH, _
+                 F_ACTUALSTART, _
+                 F_ACTUALFINISH, _
+                 F_STOP, _
+                 F_RESUME, _
+                 F_CONSTRAINTDATE, _
+                 F_BASELINESTART, _
+                 F_BASELINEFINISH, _
+                 F_START8, _
+                 F_FINISH8
+
+                If IsDate(ExpectedValue) Then
+
+                    CellText = Format$( _
+                        CDate(ExpectedValue), _
+                        "yyyy-mm-dd hh:nn:ss")
+
+                Else
+
+                    CellText = CStr(ExpectedValue)
+
+                End If
+
+            Case Else
+
+                CellText = CStr(ExpectedValue)
+
+        End Select
+
+    End If
+
+    CellText = Replace(CellText, vbTab, " ")
+
+    CellText = Replace(CellText, vbCr, " ")
+
+    CellText = Replace(CellText, vbLf, " ")
+
+    'Prevent spreadsheet formula interpretation of text fields.
+
+    If VarType(ExpectedValue) = vbString Then
+
+        If Len(CellText) > 0 Then
+
+            Select Case Left$(LTrim$(CellText), 1)
+
+                Case "=", "+", "-", "@"
+
+                    CellText = "'" & CellText
+
+            End Select
+
+        End If
+
+    End If
+
+    Return
+
+    '========================================================
+    ' INTERNAL ROUTINE C - WRITE EXCEPTION REPORT
+    '========================================================
+
+WriteException:
+
+    ExceptionCount = ExceptionCount + 1
+
+    RowText = Replace(CurrentProject, vbTab, " ")
+
+    RowText = RowText & vbTab & CStr(CurrentUID)
+
+    CellText = Replace(CurrentTask, vbTab, " ")
+
+    CellText = Replace(CellText, vbCr, " ")
+
+    CellText = Replace(CellText, vbLf, " ")
+
+    If Len(CellText) > 0 Then
+
+        Select Case Left$(LTrim$(CellText), 1)
+
+            Case "=", "+", "-", "@"
+
+                CellText = "'" & CellText
+
+        End Select
+
+    End If
+
+    RowText = RowText & vbTab & CellText
+
+    RowText = RowText & vbTab & _
+        Replace(ReportField, vbTab, " ")
+
+    ExpectedText = Replace(ExpectedText, vbTab, " ")
+
+    ExpectedText = Replace(ExpectedText, vbCr, " ")
+
+    ExpectedText = Replace(ExpectedText, vbLf, " ")
+
+    ObservedText = Replace(ObservedText, vbTab, " ")
+
+    ObservedText = Replace(ObservedText, vbCr, " ")
+
+    ObservedText = Replace(ObservedText, vbLf, " ")
+
+    RowText = RowText & vbTab & ExpectedText
+
+    RowText = RowText & vbTab & ObservedText
+
+    If ReportOpened Then
+
+        ExceptionReport.WriteLine RowText
+
+    End If
+
+    Return
+
+    '========================================================
+    ' INTERNAL ERROR HANDLER - RECONCILIATION
+    '========================================================
+
+RepairError:
+
+    ErrorMessage = Err.Description
+
+    Resume RepairErrorLogged
+
+RepairErrorLogged:
+
+    On Error GoTo FatalError
+
+    OperationErrors = OperationErrors + 1
+
+    ReportField = OperationName & _
+        " - Pass " & Pass
+
+    ExpectedText = "Successful reconciliation"
+
+    ObservedText = ErrorMessage
+
+    GoSub WriteException
+
+    GoTo NextRepairTask
+
+    '========================================================
+    ' INTERNAL ERROR HANDLER - FATAL ERROR
+    '========================================================
+
+FatalError:
+
+    FatalMessage = _
+        "IMS RESOURCE REMOVAL STOPPED" & vbCrLf & vbCrLf & _
+        "Phase: " & Phase & vbCrLf & _
+        "Project: " & CurrentProject & vbCrLf & _
+        "Task UID: " & CurrentUID & vbCrLf & _
+        "Task: " & CurrentTask & vbCrLf & vbCrLf & _
+        "Error Number: " & Err.Number & vbCrLf & _
+        "Description: " & Err.Description
+
+    On Error Resume Next
+
+    If ReportOpened Then
+
+        RowText = FatalMessage
+
+        RowText = Replace(RowText, vbCr, " ")
+
+        RowText = Replace(RowText, vbLf, " ")
+
+        RowText = Replace(RowText, vbTab, " ")
+
+        ExceptionReport.WriteLine _
+            "FATAL" & vbTab & _
+            CurrentUID & vbTab & _
+            Replace(CurrentTask, vbTab, " ") & vbTab & _
+            Phase & vbTab & _
+            "Successful completion" & vbTab & _
+            RowText
+
+    End If
+
+    If Not OriginalReport Is Nothing Then
+
+        OriginalReport.Close
+
+    End If
+
+    If Not ExceptionReport Is Nothing Then
+
+        ExceptionReport.Close
+
+    End If
+
+    If SettingsCaptured Then
+
+        Application.Calculation = PreviousCalculation
+
+        Application.ScreenUpdating = PreviousScreenUpdating
+
+    End If
+
+    If Not MasterFile Is Nothing Then
+
+        MasterFile.Activate
+
+    End If
+
+    If ProcessingStarted Then
+
+        FatalMessage = FatalMessage & _
+            vbCrLf & vbCrLf & _
+            "Partial changes may have occurred." & vbCrLf & _
+            "No automatic rollback was performed." & vbCrLf & _
+            "Review all files before saving."
+
+    Else
+
+        FatalMessage = FatalMessage & _
+            vbCrLf & vbCrLf & _
+            "Resource removal had not started."
+
+    End If
+
+    FatalMessage = FatalMessage & _
+        vbCrLf & vbCrLf & _
+        "No project files were automatically saved or closed."
+
+    Erase Snap
+    Erase TaskRefs
+
+    Set OriginalReport = Nothing
+    Set ExceptionReport = Nothing
+
+    Set Seen = Nothing
+    Set FSO = Nothing
+
+    Set SubFiles = Nothing
+    Set TargetFiles = Nothing
+
+    Set t = Nothing
+    Set r = Nothing
+    Set p = Nothing
+    Set q = Nothing
+    Set sp = Nothing
+
+    Set MasterFile = Nothing
+
+    MsgBox FatalMessage, vbCritical, _
+        "IMS Resource Removal V3.1"
+
+End Sub
