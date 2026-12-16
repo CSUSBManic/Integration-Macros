@@ -1,255 +1,271 @@
 Option Explicit
 
 '====================================================================
-' IMS RESOURCE REMOVAL MACRO
-' VERSION 3.3.0
+' IMS RESOURCE REMOVAL
+' VERSION 3.3.1
 '
-' ENHANCED DIAGNOSTICS AND EXECUTION AUTHORIZATION
+' MICROSOFT PROJECT DESKTOP
 '
-' APPLICATION: MICROSOFT PROJECT DESKTOP
-' CONFIGURATION: DYNAMICALLY LINKED MASTER IMS
+' DYNAMICALLY LINKED MASTER IMS
+' AUTOMATIC SUBPROJECT EXPANSION
+' AUTHORIZED START8 / FINISH8 OVERWRITE
+' ENHANCED PREFLIGHT AND EXCEPTION REPORTING
 '
-' SINGLE STANDARD VBA MODULE
-' ONE PUBLIC ENTRY PROCEDURE
-' PRIVATE SUPPORTING PROCEDURES
+' ONE PUBLIC MACRO
+' PRIVATE SUPPORTING PROCEDURES IN SAME MODULE
 '
-' NO EXCEL DEPENDENCY
-' NO ADDITIONAL SCRIPTING REFERENCES
 ' NO AUTOMATIC MPP SAVING
+' NO AUTOMATIC MPP CLOSING
 ' NO AUTOMATIC RESOURCE POOL DISCONNECTION
 ' NO AUTOMATIC ROLLBACK
 '====================================================================
-
 
 '====================================================================
 ' SECTION 1 - USER CONFIGURATION
 '====================================================================
 
-Private Const VERSION_NUMBER As String = "3.3.0"
+Private Const VERSION_NUMBER As String = "3.3.1"
 
 Private Const PREFLIGHT_ONLY As Boolean = True
+
+Private Const AUTO_EXPAND_SUBPROJECTS As Boolean = True
+
+Private Const MAX_EXPANSION_ATTEMPTS As Long = 3
+
+Private Const OUTLINE_SHOW_ALL As Long = 65535
+
+Private Const ALLOW_DATE_OVERWRITE As Boolean = True
 
 Private Const POOLS_VERIFIED_DISCONNECTED As Boolean = False
 
 Private Const BACKUPS_VERIFIED As Boolean = False
 
+' Blank automatically uses the master schedule directory.
+
 Private Const APPROVED_FOLDER As String = ""
 
-Private Const ALLOW_DATE_OVERWRITE As Boolean = False
-
-Private Const MAX_PASSES As Long = 5
+Private Const MAX_REPAIR_PASSES As Long = 5
 
 Private Const REFRESH_INTERVAL As Long = 250
 
 Private Const CALC_MANUAL As Long = 0
-
 
 '====================================================================
 ' SECTION 2 - DIAGNOSTIC CLASSIFICATIONS
 '====================================================================
 
 Private Const SEV_CRITICAL As String = "CRITICAL"
-
 Private Const SEV_BLOCKING As String = "BLOCKING"
-
 Private Const SEV_UNVERIFIED As String = "UNVERIFIED"
-
 Private Const SEV_COMPAT As String = "COMPATIBILITY"
-
 Private Const SEV_WARNING As String = "WARNING"
-
 Private Const SEV_INFO As String = "INFORMATION"
-
 Private Const SEV_PASS As String = "PASS"
 
+'====================================================================
+' SECTION 3 - SNAPSHOT FIELD INDEXES
+'====================================================================
+
+Private Const F_PROJECT As Long = 0
+Private Const F_ID As Long = 1
+Private Const F_UID As Long = 2
+Private Const F_NAME As Long = 3
+Private Const F_WBS As Long = 4
+Private Const F_OUTLINE As Long = 5
+Private Const F_SUMMARY As Long = 6
+Private Const F_MILESTONE As Long = 7
+Private Const F_MANUAL As Long = 8
+Private Const F_ACTIVE As Long = 9
+
+Private Const F_START As Long = 10
+Private Const F_FINISH As Long = 11
+Private Const F_DURATION As Long = 12
+
+Private Const F_ACTSTART As Long = 13
+Private Const F_ACTFINISH As Long = 14
+Private Const F_ACTDURATION As Long = 15
+Private Const F_REMDURATION As Long = 16
+Private Const F_PERCENT As Long = 17
+
+Private Const F_WORK As Long = 18
+Private Const F_ACTWORK As Long = 19
+Private Const F_REMWORK As Long = 20
+
+Private Const F_COST As Long = 21
+Private Const F_ACTCOST As Long = 22
+Private Const F_REMCOST As Long = 23
+Private Const F_FIXEDCOST As Long = 24
+
+Private Const F_CONSTRAINT As Long = 25
+Private Const F_CONSTRAINTDATE As Long = 26
+Private Const F_DEADLINE As Long = 27
+
+Private Const F_PRED As Long = 28
+Private Const F_SUCC As Long = 29
+Private Const F_SLACK As Long = 30
+Private Const F_CRITICAL As Long = 31
+
+Private Const F_BLSTART As Long = 32
+Private Const F_BLFINISH As Long = 33
+
+Private Const F_START8 As Long = 34
+Private Const F_FINISH8 As Long = 35
+
+Private Const F_PHYSICAL As Long = 36
+Private Const F_STOP As Long = 37
+Private Const F_RESUME As Long = 38
+
+Private Const F_TYPE As Long = 39
+Private Const F_EFFORT As Long = 40
+Private Const F_CALENDAR As Long = 41
+Private Const F_ASSIGNMENTS As Long = 42
+
+Private Const LAST_FIELD As Long = 42
 
 '====================================================================
-' SECTION 3 - APPLICATION OBJECTS
+' SECTION 4 - APPLICATION OBJECTS
 '====================================================================
 
 Private mApp As Object
-
 Private mMaster As Object
-
 Private mFSO As Object
 
 Private mProjects As Collection
-
 Private mTasks As Collection
-
 Private mOwners As Collection
 
 Private mProjectIndex As Object
-
 Private mProjectNames As Object
-
 Private mTaskIndex As Object
 
 Private mSeverityCounts As Object
-
 Private mIssueCounts As Object
-
 Private mIssueDescriptions As Object
-
 Private mIssueActions As Object
 
 Private mAffectedProjects As Object
-
 Private mAffectedTasks As Object
 
-
 '====================================================================
-' SECTION 4 - REPORT OBJECTS
+' SECTION 5 - REPORT OBJECTS
 '====================================================================
 
 Private mDiagnostic As Object
-
+Private mSummary As Object
 Private mPerformance As Object
-
 Private mOriginal As Object
-
 Private mExceptions As Object
 
-Private mSummary As Object
-
 Private mReportFolder As String
-
+Private mApprovedPath As String
 Private mStamp As String
 
-Private mApprovedPath As String
-
-
 '====================================================================
-' SECTION 5 - EXECUTION STATE
+' SECTION 6 - EXECUTION STATE
 '====================================================================
 
 Private mRunning As Boolean
-
+Private mFailed As Boolean
 Private mChangesStarted As Boolean
-
 Private mSettingsCaptured As Boolean
 
 Private mOldCalculation As Long
-
 Private mOldScreenUpdating As Boolean
-
 Private mOldStatus As Variant
 
 Private mStarted As Date
-
 Private mPhaseStarted As Date
 
 Private mPhase As String
-
 Private mDetail As String
-
 Private mResult As String
 
-Private mFailed As Boolean
-
-
 '====================================================================
-' SECTION 6 - INVENTORY COUNTERS
+' SECTION 7 - INVENTORY COUNTERS
 '====================================================================
 
 Private mLinked As Long
-
 Private mUnlinked As Long
-
 Private mNested As Long
-
 Private mDuplicate As Long
 
-Private mResources As Long
+Private mInitialLoaded As Long
+Private mInitialUnloaded As Long
+Private mInitialUnknown As Long
 
+Private mFinalLoaded As Long
+Private mFinalUnloaded As Long
+Private mFinalUnknown As Long
+
+Private mExpansionAttempts As Long
+
+Private mResources As Long
 Private mAssignments As Long
 
 Private mExistingDates As Long
+Private mExistingStart8 As Long
+Private mExistingFinish8 As Long
+
+Private mExternalTasks As Long
+Private mManualTasks As Long
+Private mInactiveTasks As Long
+Private mSummaryTasks As Long
 
 Private mDeleted As Long
-
 Private mRemainingResources As Long
-
 Private mRemainingAssignments As Long
 
 Private mDateBackups As Long
-
 Private mWorkCleared As Long
-
 Private mCostsCleared As Long
 
 Private mPasses As Long
+Private mCorrections As Long
 
 Private mExceptionCount As Long
+Private mAffectedFinalTasks As Long
 
 Private mStartChanges As Long
-
 Private mFinishChanges As Long
 
+Private mActualStartChanges As Long
+Private mActualFinishChanges As Long
+
 Private mDurationChanges As Long
+Private mActualDurationChanges As Long
+Private mRemainingDurationChanges As Long
 
+Private mProgressChanges As Long
 Private mLogicChanges As Long
+Private mConstraintChanges As Long
+Private mBaselineChanges As Long
+Private mBackupChanges As Long
 
-Private mExternalTasks As Long
-
-Private mManualTasks As Long
-
-Private mInactiveTasks As Long
-
-Private mSummaryTasks As Long
-
+Private mWorkExceptions As Long
+Private mCostExceptions As Long
 
 '====================================================================
-' SECTION 7 - ORIGINAL SCHEDULE ARRAYS
+' SECTION 8 - SCHEDULE SNAPSHOT
 '====================================================================
 
-Private mOrigStart() As Variant
+Private mSnapshot() As Variant
 
-Private mOrigFinish() As Variant
-
-Private mOrigDuration() As Variant
-
-Private mOrigActualStart() As Variant
-
-Private mOrigActualFinish() As Variant
-
-Private mOrigPercent() As Long
-
-Private mOrigConstraint() As Long
-
-Private mOrigConstraintDate() As Variant
-
-Private mOrigProject() As String
-
-Private mOrigUID() As Long
-
-Private mOrigName() As String
-
-Private mOrigPred() As String
-
-Private mOrigSucc() As String
-
-Private mIsManual() As Boolean
-
-Private mIsSummary() As Boolean
-
-Private mIsActive() As Boolean
-
+Private mFieldNames As Variant
 
 '====================================================================
-' SECTION 8 - MAIN ENTRY PROCEDURE
+' SECTION 9 - MAIN EXECUTABLE MACRO
 '====================================================================
 
-Public Sub IMS_Resource_Removal_V330()
+Public Sub IMS_Resource_Removal_V331()
 
     Dim Answer As Long
+    Dim PromptText As String
     Dim ErrorNumber As Long
     Dim ErrorDescription As String
-    Dim PromptText As String
 
     If mRunning Then
 
-        MsgBox "The IMS resource removal macro is already running.", _
+        MsgBox "The IMS macro is already running.", _
                vbExclamation, "IMS Resource Removal"
 
         Exit Sub
@@ -263,11 +279,9 @@ Public Sub IMS_Resource_Removal_V330()
     ResetRunState
 
     mStarted = Now
-
     mPhaseStarted = Now
 
     mPhase = "Initialization"
-
     mDetail = "Initializing Microsoft Project"
 
     Set mApp = Application
@@ -276,33 +290,28 @@ Public Sub IMS_Resource_Removal_V330()
 
     If mMaster Is Nothing Then
 
-        Err.Raise vbObjectError + 3300, _
-                  "IMS V3.3.0", _
-                  "No active master project was found."
+        Err.Raise vbObjectError + 33100, , _
+            "No active master schedule was found."
 
     End If
 
     mOldCalculation = mApp.Calculation
-
     mOldScreenUpdating = mApp.ScreenUpdating
-
     mOldStatus = mApp.StatusBar
 
     mSettingsCaptured = True
 
     If REFRESH_INTERVAL < 1 Then
 
-        Err.Raise vbObjectError + 3301, _
-                  "IMS V3.3.0", _
-                  "REFRESH_INTERVAL must be positive."
+        Err.Raise vbObjectError + 33101, , _
+            "REFRESH_INTERVAL must be greater than zero."
 
     End If
 
-    If MAX_PASSES < 1 Then
+    If MAX_EXPANSION_ATTEMPTS < 1 Then
 
-        Err.Raise vbObjectError + 3302, _
-                  "IMS V3.3.0", _
-                  "MAX_PASSES must be positive."
+        Err.Raise vbObjectError + 33102, , _
+            "MAX_EXPANSION_ATTEMPTS must be positive."
 
     End If
 
@@ -310,10 +319,12 @@ Public Sub IMS_Resource_Removal_V330()
 
     InitializeReports
 
+    InitializeFieldNames
+
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 1 - CONFIGURATION VALIDATION
+    ' PHASE 1 - CONFIGURATION
     '----------------------------------------------------------
 
     mPhase = "Configuration validation"
@@ -323,7 +334,17 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 2 - PROJECT HIERARCHY
+    ' PHASE 2 - AUTOMATIC SUBPROJECT EXPANSION
+    '----------------------------------------------------------
+
+    mPhase = "Automatic subproject expansion"
+
+    ExpandInsertedProjects
+
+    LogPhase
+
+    '----------------------------------------------------------
+    ' PHASE 3 - PROJECT HIERARCHY VALIDATION
     '----------------------------------------------------------
 
     mPhase = "Project hierarchy validation"
@@ -333,7 +354,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 3 - TASK AND RESOURCE INVENTORY
+    ' PHASE 4 - TASK AND RESOURCE INVENTORY
     '----------------------------------------------------------
 
     mPhase = "Task and resource inventory"
@@ -343,7 +364,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 4 - OPEN PROJECT VALIDATION
+    ' PHASE 5 - OPEN PROJECT VALIDATION
     '----------------------------------------------------------
 
     mPhase = "Open project validation"
@@ -353,7 +374,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 5 - DIAGNOSTIC SUMMARY
+    ' PHASE 6 - DIAGNOSTIC SUMMARY
     '----------------------------------------------------------
 
     mPhase = "Diagnostic summary"
@@ -367,7 +388,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PREFLIGHT OR BLOCKED EXIT
+    ' PREFLIGHT EXIT
     '----------------------------------------------------------
 
     If PREFLIGHT_ONLY Or StopCount() > 0 Then
@@ -379,12 +400,10 @@ Public Sub IMS_Resource_Removal_V330()
     End If
 
     '----------------------------------------------------------
-    ' PHASE 6 - EXECUTION AUTHORIZATION
+    ' PHASE 7 - EXECUTION AUTHORIZATION
     '----------------------------------------------------------
 
     mPhase = "Execution authorization"
-
-    mDetail = CStr(mMaster.FullName)
 
     AssertExecutionReady
 
@@ -397,29 +416,33 @@ Public Sub IMS_Resource_Removal_V330()
                  "Projects: " & mProjects.Count & vbCrLf
 
     PromptText = PromptText & _
-                 "Tasks: " & mTasks.Count & vbCrLf
+                 "Tasks: " & Format$(mTasks.Count, "#,##0") & vbCrLf
 
     PromptText = PromptText & _
-                 "Resources: " & mResources & vbCrLf
+                 "Resources: " & Format$(mResources, "#,##0") & vbCrLf
 
     PromptText = PromptText & _
-                 "Assignments: " & mAssignments & vbCrLf
+                 "Assignments: " & _
+                 Format$(mAssignments, "#,##0") & vbCrLf
 
     PromptText = PromptText & _
-                 "Warnings: " & SeverityCount(SEV_WARNING) & vbCrLf
+                 "Existing date backups: " & _
+                 Format$(mExistingDates, "#,##0") & vbCrLf
 
     PromptText = PromptText & vbCrLf & _
-                 "Resources and assignments will be removed."
+                 "Start8 and Finish8 will be overwritten." & vbCrLf
 
-    PromptText = PromptText & vbCrLf & _
-                 "Eligible work and fixed costs will be cleared."
+    PromptText = PromptText & _
+                 "Resources and assignments will be deleted." & vbCrLf
+
+    PromptText = PromptText & _
+                 "Current work and eligible costs will be cleared."
 
     PromptText = PromptText & vbCrLf & vbCrLf & _
-                 "Confirm independent working copies, backups" & _
-                 " and disconnected resource sharing."
+                 "Confirm independent backups and disconnected pools."
 
     PromptText = PromptText & vbCrLf & vbCrLf & _
-                 "There is no automatic rollback."
+                 "No automatic rollback or project saving."
 
     PromptText = PromptText & vbCrLf & vbCrLf & _
                  "Continue?"
@@ -430,8 +453,7 @@ Public Sub IMS_Resource_Removal_V330()
 
     If Answer <> vbYes Then
 
-        mResult = "Operation cancelled." & vbCrLf & _
-                  "No schedule modifications requested."
+        mResult = "Operation cancelled before schedule edits."
 
         GoTo CleanExit
 
@@ -440,7 +462,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 7 - ORIGINAL SCHEDULE CAPTURE
+    ' PHASE 8 - ORIGINAL SCHEDULE CAPTURE
     '----------------------------------------------------------
 
     mPhase = "Original schedule capture"
@@ -450,7 +472,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 8 - FINAL SAFETY VALIDATION
+    ' PHASE 9 - FINAL SAFETY VALIDATION
     '----------------------------------------------------------
 
     mPhase = "Final safety validation"
@@ -470,7 +492,7 @@ Public Sub IMS_Resource_Removal_V330()
     mChangesStarted = True
 
     '----------------------------------------------------------
-    ' PHASE 9 - CUSTOM DATE BACKUP
+    ' PHASE 10 - DATE BACKUP
     '----------------------------------------------------------
 
     mPhase = "Start8 and Finish8 backup"
@@ -480,7 +502,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 10 - RESOURCE REMOVAL
+    ' PHASE 11 - RESOURCE REMOVAL
     '----------------------------------------------------------
 
     mPhase = "Resource deletion"
@@ -490,7 +512,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 11 - RESIDUAL WORK AND COST
+    ' PHASE 12 - CLEAR WORK AND FIXED COSTS
     '----------------------------------------------------------
 
     mPhase = "Residual work and fixed cost removal"
@@ -500,7 +522,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 12 - INITIAL RECALCULATION
+    ' PHASE 13 - INITIAL RECALCULATION
     '----------------------------------------------------------
 
     mPhase = "Initial recalculation"
@@ -510,15 +532,15 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 13 - DURATION RECONCILIATION
+    ' PHASE 14 - SCHEDULE RECONCILIATION
     '----------------------------------------------------------
 
-    mPhase = "Duration reconciliation"
+    mPhase = "Schedule reconciliation"
 
-    ReconcileDurations
+    ReconcileSchedule
 
     '----------------------------------------------------------
-    ' PHASE 14 - FINAL RECALCULATION
+    ' PHASE 15 - FINAL RECALCULATION
     '----------------------------------------------------------
 
     mPhase = "Final recalculation"
@@ -530,7 +552,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 15 - FINAL VALIDATION
+    ' PHASE 16 - FINAL VALIDATION
     '----------------------------------------------------------
 
     mPhase = "Final schedule validation"
@@ -540,7 +562,7 @@ Public Sub IMS_Resource_Removal_V330()
     LogPhase
 
     '----------------------------------------------------------
-    ' PHASE 16 - FINAL DASHBOARD
+    ' PHASE 17 - COMPLETION
     '----------------------------------------------------------
 
     mPhase = "Completion"
@@ -548,7 +570,6 @@ Public Sub IMS_Resource_Removal_V330()
     mResult = BuildCompletionDashboard()
 
     GoTo CleanExit
-
 
 ErrorHandler:
 
@@ -562,14 +583,14 @@ ErrorHandler:
 
     If Not mDiagnostic Is Nothing Then
 
-        mDiagnostic.WriteLine _
-            "CRITICAL" & vbTab & _
-            "RUN-001" & vbTab & _
-            CleanText(mPhase) & vbTab & _
-            CleanText(mDetail) & vbTab & _
-            ErrorNumber & vbTab & _
-            CleanText(ErrorDescription) & vbTab & _
-            "Investigate runtime failure."
+        mDiagnostic.WriteLine BuildRow(Array( _
+            "CRITICAL", _
+            "RUN-001", _
+            mPhase, _
+            mDetail, _
+            ErrorNumber, _
+            ErrorDescription, _
+            "Investigate runtime failure."))
 
     End If
 
@@ -578,7 +599,7 @@ ErrorHandler:
         mPerformance.WriteLine _
             "FAILED: " & CleanText(mPhase) & vbTab & _
             DateDiff("s", mPhaseStarted, Now) & vbTab & _
-            DateDiff("s", mStarted, Now)
+            ElapsedSeconds()
 
         mPerformance.WriteLine _
             "ERROR " & ErrorNumber & ": " & _
@@ -591,11 +612,13 @@ ErrorHandler:
 
     If Not mExceptions Is Nothing Then
 
-        mExceptions.WriteLine _
-            "PROCESS ERROR" & vbTab & _
-            ErrorNumber & vbTab & _
-            CleanText(mDetail) & vbTab & _
-            CleanText(mPhase & ": " & ErrorDescription)
+        mExceptions.WriteLine BuildRow(Array( _
+            "PROCESS ERROR", _
+            ErrorNumber, _
+            mDetail, _
+            mPhase, _
+            "", _
+            ErrorDescription))
 
     End If
 
@@ -608,7 +631,7 @@ ErrorHandler:
               "Context: " & Left$(mDetail, 220)
 
     mResult = mResult & vbCrLf & _
-              "Error: " & ErrorNumber
+              "Error number: " & ErrorNumber
 
     mResult = mResult & vbCrLf & _
               "Description: " & Left$(ErrorDescription, 300)
@@ -619,18 +642,16 @@ ErrorHandler:
     If mChangesStarted Then
 
         mResult = mResult & vbCrLf & vbCrLf & _
-                  "WARNING: Partial changes may exist." & _
-                  vbCrLf & _
-                  "No rollback was performed." & vbCrLf & _
+                  "WARNING: Partial changes may exist." & vbCrLf & _
+                  "No automatic rollback was performed." & vbCrLf & _
                   "Do not save until investigated."
 
     Else
 
         mResult = mResult & vbCrLf & vbCrLf & _
-                  "Schedule modification phase not reached."
+                  "Resource removal was not started."
 
     End If
-
 
 CleanExit:
 
@@ -638,27 +659,20 @@ CleanExit:
 
 End Sub
 
-
 '====================================================================
-' SECTION 9 - RESET EXECUTION STATE
+' SECTION 10 - RESET EXECUTION STATE
 '====================================================================
 
 Private Sub ResetRunState()
 
     mChangesStarted = False
-
     mSettingsCaptured = False
-
     mFailed = False
 
     mApprovedPath = ""
-
     mReportFolder = ""
-
     mResult = ""
-
     mPhase = ""
-
     mDetail = ""
 
     mLinked = 0
@@ -666,9 +680,27 @@ Private Sub ResetRunState()
     mNested = 0
     mDuplicate = 0
 
+    mInitialLoaded = 0
+    mInitialUnloaded = 0
+    mInitialUnknown = 0
+
+    mFinalLoaded = 0
+    mFinalUnloaded = 0
+    mFinalUnknown = 0
+
+    mExpansionAttempts = 0
+
     mResources = 0
     mAssignments = 0
+
     mExistingDates = 0
+    mExistingStart8 = 0
+    mExistingFinish8 = 0
+
+    mExternalTasks = 0
+    mManualTasks = 0
+    mInactiveTasks = 0
+    mSummaryTasks = 0
 
     mDeleted = 0
     mRemainingResources = 0
@@ -679,23 +711,36 @@ Private Sub ResetRunState()
     mCostsCleared = 0
 
     mPasses = 0
+    mCorrections = 0
 
     mExceptionCount = 0
+    mAffectedFinalTasks = 0
+
     mStartChanges = 0
     mFinishChanges = 0
-    mDurationChanges = 0
-    mLogicChanges = 0
 
-    mExternalTasks = 0
-    mManualTasks = 0
-    mInactiveTasks = 0
-    mSummaryTasks = 0
+    mActualStartChanges = 0
+    mActualFinishChanges = 0
+
+    mDurationChanges = 0
+    mActualDurationChanges = 0
+    mRemainingDurationChanges = 0
+
+    mProgressChanges = 0
+    mLogicChanges = 0
+    mConstraintChanges = 0
+    mBaselineChanges = 0
+    mBackupChanges = 0
+
+    mWorkExceptions = 0
+    mCostExceptions = 0
+
+    Erase mSnapshot
 
 End Sub
 
-
 '====================================================================
-' SECTION 10 - INITIALIZE OBJECTS
+' SECTION 11 - INITIALIZE OBJECTS
 '====================================================================
 
 Private Sub InitializeObjects()
@@ -703,31 +748,22 @@ Private Sub InitializeObjects()
     Set mFSO = CreateObject("Scripting.FileSystemObject")
 
     Set mProjects = New Collection
-
     Set mTasks = New Collection
-
     Set mOwners = New Collection
 
     Set mProjectIndex = NewDictionary()
-
     Set mProjectNames = NewDictionary()
-
     Set mTaskIndex = NewDictionary()
 
     Set mSeverityCounts = NewDictionary()
-
     Set mIssueCounts = NewDictionary()
-
     Set mIssueDescriptions = NewDictionary()
-
     Set mIssueActions = NewDictionary()
 
     Set mAffectedProjects = NewDictionary()
-
     Set mAffectedTasks = NewDictionary()
 
 End Sub
-
 
 Private Function NewDictionary() As Object
 
@@ -741,17 +777,14 @@ Private Function NewDictionary() As Object
 
 End Function
 
-
 '====================================================================
-' SECTION 11 - INITIALIZE REPORTS
+' SECTION 12 - REPORT INITIALIZATION
 '====================================================================
 
 Private Sub InitializeReports()
 
     Dim BaseFolder As String
-
     Dim Candidate As String
-
     Dim Counter As Long
 
     mStamp = Format$(Now, "yyyymmdd_hhnnss")
@@ -765,7 +798,7 @@ Private Sub InitializeReports()
     End If
 
     Candidate = mFSO.BuildPath( _
-                BaseFolder, "IMS_V330_" & mStamp)
+                BaseFolder, "IMS_V331_" & mStamp)
 
     Do While mFSO.FolderExists(Candidate)
 
@@ -773,7 +806,7 @@ Private Sub InitializeReports()
 
         Candidate = mFSO.BuildPath( _
                     BaseFolder, _
-                    "IMS_V330_" & mStamp & "_" & Counter)
+                    "IMS_V331_" & mStamp & "_" & Counter)
 
     Loop
 
@@ -787,29 +820,28 @@ Private Sub InitializeReports()
 
     Set mSummary = CreateReport("IMS_Issue_Summary")
 
-    mDiagnostic.WriteLine _
-        "Classification" & vbTab & _
-        "IssueCode" & vbTab & _
-        "Project" & vbTab & _
-        "Record" & vbTab & _
-        "PropertyError" & vbTab & _
-        "Description" & vbTab & _
-        "RecommendedAction"
+    mDiagnostic.WriteLine BuildRow(Array( _
+        "Classification", _
+        "IssueCode", _
+        "Project", _
+        "Record", _
+        "PropertyError", _
+        "Description", _
+        "RecommendedAction"))
 
     mPerformance.WriteLine _
         "Phase" & vbTab & _
         "PhaseSeconds" & vbTab & _
         "TotalElapsedSeconds"
 
-    mSummary.WriteLine _
-        "Classification" & vbTab & _
-        "IssueCode" & vbTab & _
-        "Occurrences" & vbTab & _
-        "Description" & vbTab & _
-        "RecommendedAction"
+    mSummary.WriteLine BuildRow(Array( _
+        "Classification", _
+        "IssueCode", _
+        "Occurrences", _
+        "Description", _
+        "RecommendedAction"))
 
 End Sub
-
 
 Private Function CreateReport( _
     ByVal ReportName As String) As Object
@@ -825,9 +857,8 @@ Private Function CreateReport( _
 
 End Function
 
-
 '====================================================================
-' SECTION 12 - CLEAN REPORT TEXT
+' SECTION 13 - REPORT FORMATTING
 '====================================================================
 
 Private Function CleanText(ByVal V As Variant) As String
@@ -853,20 +884,32 @@ Private Function CleanText(ByVal V As Variant) As String
     End If
 
     S = Replace(S, vbTab, " ")
-
     S = Replace(S, vbCr, " ")
-
     S = Replace(S, vbLf, " ")
+
+    If VarType(V) = vbString Then
+
+        If Len(S) > 0 Then
+
+            Select Case Left$(LTrim$(S), 1)
+
+                Case "=", "+", "-", "@"
+
+                    S = "'" & S
+
+            End Select
+
+        End If
+
+    End If
 
     CleanText = S
 
 End Function
 
-
 Private Function BuildRow(ByVal Fields As Variant) As String
 
     Dim K As Long
-
     Dim S As String
 
     For K = LBound(Fields) To UBound(Fields)
@@ -885,9 +928,8 @@ Private Function BuildRow(ByVal Fields As Variant) As String
 
 End Function
 
-
 '====================================================================
-' SECTION 13 - CENTRAL DIAGNOSTIC ENGINE
+' SECTION 14 - DIAGNOSTIC ENGINE
 '====================================================================
 
 Private Sub AddIssue( _
@@ -901,7 +943,6 @@ Private Sub AddIssue( _
     Optional ByVal TaskKey As String = "")
 
     Dim IssueKey As String
-
     Dim ErrorValue As String
 
     IssueKey = Severity & "|" & IssueCode
@@ -964,7 +1005,6 @@ Private Sub AddIssue( _
 
 End Sub
 
-
 Private Function IsStopSeverity( _
     ByVal Severity As String) As Boolean
 
@@ -983,7 +1023,6 @@ Private Function IsStopSeverity( _
 
 End Function
 
-
 Private Function SeverityCount( _
     ByVal Severity As String) As Long
 
@@ -991,14 +1030,9 @@ Private Function SeverityCount( _
 
         SeverityCount = CLng(mSeverityCounts(Severity))
 
-    Else
-
-        SeverityCount = 0
-
     End If
 
 End Function
-
 
 Private Function StopCount() As Long
 
@@ -1010,12 +1044,10 @@ Private Function StopCount() As Long
 
 End Function
 
-
 Private Function IssueCount( _
     ByVal IssueCode As String) As Long
 
     Dim Key As Variant
-
     Dim Parts As Variant
 
     For Each Key In mIssueCounts.Keys
@@ -1034,9 +1066,8 @@ Private Function IssueCount( _
 
 End Function
 
-
 '====================================================================
-' SECTION 14 - PROPERTY RETRIEVAL AND COMPATIBILITY
+' SECTION 15 - PROPERTY RETRIEVAL
 '====================================================================
 
 Private Function ReadPropertyValue( _
@@ -1051,7 +1082,6 @@ Private Function ReadPropertyValue( _
     PropertyValue = Empty
 
     ErrorNumber = 0
-
     ErrorDescription = ""
 
     PropertyValue = CallByName( _
@@ -1064,13 +1094,11 @@ Private Function ReadPropertyValue( _
 PropertyFailure:
 
     ErrorNumber = Err.Number
-
     ErrorDescription = Err.Description
 
     ReadPropertyValue = False
 
 End Function
-
 
 Private Function ReadBooleanProperty( _
     ByVal Target As Object, _
@@ -1081,11 +1109,8 @@ Private Function ReadBooleanProperty( _
     ByVal IssueCode As String) As Boolean
 
     Dim V As Variant
-
     Dim E As Long
-
     Dim D As String
-
     Dim Classification As String
 
     Result = False
@@ -1106,7 +1131,7 @@ Private Function ReadBooleanProperty( _
         AddIssue Classification, IssueCode, _
                  ProjectName, RecordName, _
                  PropertyName & " unavailable: " & D, _
-                 "Verify property availability and object access.", E
+                 "Verify property availability and access.", E
 
         Exit Function
 
@@ -1117,14 +1142,13 @@ Private Function ReadBooleanProperty( _
         AddIssue SEV_UNVERIFIED, IssueCode, _
                  ProjectName, RecordName, _
                  PropertyName & " returned no usable value.", _
-                 "Investigate the reported project property."
+                 "Investigate the reported property."
 
         Exit Function
 
     End If
 
-    If VarType(V) <> vbBoolean And _
-       Not IsNumeric(V) Then
+    If VarType(V) <> vbBoolean And Not IsNumeric(V) Then
 
         AddIssue SEV_UNVERIFIED, IssueCode, _
                  ProjectName, RecordName, _
@@ -1141,15 +1165,13 @@ Private Function ReadBooleanProperty( _
 
 End Function
 
-
 '====================================================================
-' SECTION 15 - CONFIGURATION VALIDATION
+' SECTION 16 - CONFIGURATION VALIDATION
 '====================================================================
 
 Private Sub ValidateConfiguration()
 
     Dim Classification As String
-
     Dim RawPath As String
 
     If PREFLIGHT_ONLY Then
@@ -1159,7 +1181,7 @@ Private Sub ValidateConfiguration()
         AddIssue SEV_INFO, "CFG-001", "", _
                  "Operating mode", _
                  "Preflight-only mode enabled.", _
-                 "No schedule modifications will be performed."
+                 "No task or resource edits will be performed."
 
     Else
 
@@ -1178,8 +1200,8 @@ Private Sub ValidateConfiguration()
 
         AddIssue SEV_INFO, "CFG-003", "", _
                  "Resource sharing", _
-                 "Resource disconnection confirmation is configured.", _
-                 "This is a user confirmation, not automatic detection."
+                 "Resource pool disconnection confirmed by operator.", _
+                 "This is not an automatic pool detection."
 
     End If
 
@@ -1188,7 +1210,7 @@ Private Sub ValidateConfiguration()
         AddIssue Classification, "CFG-004", "", _
                  "Original backups", _
                  "Independent backups have not been confirmed.", _
-                 "Create and verify independent MPP backups."
+                 "Verify your original MPP backups."
 
     End If
 
@@ -1196,48 +1218,47 @@ Private Sub ValidateConfiguration()
 
     If Len(RawPath) = 0 Then
 
-        AddIssue Classification, "CFG-005", "", _
-                 "Approved directory", _
-                 "No approved working directory configured.", _
-                 "Specify the independent working-copy directory."
+        RawPath = CStr(mMaster.Path)
+
+        AddIssue SEV_INFO, "CFG-005", "", _
+                 "Working directory", _
+                 "Automatically using master directory: " & RawPath, _
+                 "Verify this is the intended offline directory."
+
+    End If
+
+    If Not IsAbsoluteFilePath(RawPath) Then
+
+        AddIssue SEV_BLOCKING, "CFG-006", "", _
+                 "Working directory", _
+                 "Working directory is not an absolute path.", _
+                 "Open a locally saved MPP master schedule."
 
     Else
 
-        If Not IsAbsoluteFilePath(RawPath) Then
+        mApprovedPath = mFSO.GetAbsolutePathName(RawPath)
 
-            AddIssue SEV_BLOCKING, "CFG-006", "", _
-                     "Approved directory", _
-                     "Approved directory is not an absolute path.", _
-                     "Provide a complete drive or UNC path."
+        If Right$(mApprovedPath, 1) <> "\" Then
 
-        Else
+            mApprovedPath = mApprovedPath & "\"
 
-            mApprovedPath = _
-                mFSO.GetAbsolutePathName(RawPath)
+        End If
 
-            If Right$(mApprovedPath, 1) <> "\" Then
+        If Not mFSO.FolderExists(mApprovedPath) Then
 
-                mApprovedPath = mApprovedPath & "\"
+            AddIssue SEV_BLOCKING, "CFG-007", "", _
+                     "Working directory", _
+                     "Working directory does not exist.", _
+                     "Verify working directory."
 
-            End If
+        End If
 
-            If Not mFSO.FolderExists(mApprovedPath) Then
+        If Len(mApprovedPath) = 3 Then
 
-                AddIssue SEV_BLOCKING, "CFG-007", "", _
-                         "Approved directory", _
-                         "Approved directory does not exist.", _
-                         "Verify the configured working directory."
-
-            End If
-
-            If Len(mApprovedPath) = 3 Then
-
-                AddIssue SEV_BLOCKING, "CFG-008", "", _
-                         "Approved directory", _
-                         "A drive root cannot be used.", _
-                         "Select a dedicated working-copy folder."
-
-            End If
+            AddIssue SEV_BLOCKING, "CFG-008", "", _
+                     "Working directory", _
+                     "A drive root cannot be used.", _
+                     "Use a dedicated working folder."
 
         End If
 
@@ -1245,18 +1266,17 @@ Private Sub ValidateConfiguration()
 
     If ALLOW_DATE_OVERWRITE Then
 
-        AddIssue SEV_WARNING, "CFG-009", "", _
-                 "Date field protection", _
-                 "Start8 and Finish8 overwrite is enabled.", _
-                 "Confirm existing custom dates may be replaced."
+        AddIssue SEV_INFO, "CFG-009", "", _
+                 "Date overwrite", _
+                 "Start8 and Finish8 overwrite authorized.", _
+                 "Existing values will be exported before replacement."
 
     End If
 
 End Sub
 
-
 '====================================================================
-' SECTION 16 - PATH AND PROJECT NAME FUNCTIONS
+' SECTION 17 - PATH HANDLING
 '====================================================================
 
 Private Function IsAbsoluteFilePath( _
@@ -1275,7 +1295,6 @@ Private Function IsAbsoluteFilePath( _
 
 End Function
 
-
 Private Function NormalizePath( _
     ByVal FilePath As String) As String
 
@@ -1291,6 +1310,26 @@ Private Function NormalizePath( _
 
 End Function
 
+Private Function ResolveSourcePath( _
+    ByVal ParentPath As String, _
+    ByVal RawPath As String) As String
+
+    Dim S As String
+
+    S = Trim$(RawPath)
+
+    If Len(S) = 0 Then Exit Function
+
+    If Not IsAbsoluteFilePath(S) Then
+
+        S = mFSO.BuildPath( _
+            mFSO.GetParentFolderName(ParentPath), S)
+
+    End If
+
+    ResolveSourcePath = NormalizePath(S)
+
+End Function
 
 Private Function ProjectBaseName( _
     ByVal ProjectName As String) As String
@@ -1309,7 +1348,6 @@ Private Function ProjectBaseName( _
 
 End Function
 
-
 Private Function IsApprovedPath( _
     ByVal FilePath As String) As Boolean
 
@@ -1327,15 +1365,334 @@ Private Function IsApprovedPath( _
 
 End Function
 
+'====================================================================
+' SECTION 18 - SUBPROJECT LOADING INVENTORY
+'====================================================================
+
+Private Sub CountLoadStatus( _
+    ByRef LoadedCount As Long, _
+    ByRef UnloadedCount As Long, _
+    ByRef UnknownCount As Long)
+
+    Dim SP As Object
+
+    Dim I As Long
+    Dim E As Long
+
+    Dim IsLoadedValue As Boolean
+
+    LoadedCount = 0
+    UnloadedCount = 0
+    UnknownCount = 0
+
+    For I = 1 To mMaster.Subprojects.Count
+
+        Set SP = Nothing
+
+        IsLoadedValue = False
+
+        On Error Resume Next
+
+        Err.Clear
+
+        Set SP = mMaster.Subprojects.Item(I)
+
+        If Not SP Is Nothing Then
+
+            Err.Clear
+
+            IsLoadedValue = CBool(SP.IsLoaded)
+
+            E = Err.Number
+
+        Else
+
+            E = -1
+
+        End If
+
+        Err.Clear
+
+        On Error GoTo 0
+
+        If E <> 0 Then
+
+            UnknownCount = UnknownCount + 1
+
+        ElseIf IsLoadedValue Then
+
+            LoadedCount = LoadedCount + 1
+
+        Else
+
+            UnloadedCount = UnloadedCount + 1
+
+        End If
+
+    Next I
+
+End Sub
 
 '====================================================================
-' SECTION 17 - PROJECT REGISTRATION
+' SECTION 19 - AUTOMATIC SUBPROJECT EXPANSION
+'====================================================================
+
+Private Sub ExpandInsertedProjects()
+
+    Dim SP As Object
+
+    Dim I As Long
+    Dim Attempt As Long
+
+    Dim E As Long
+    Dim D As String
+
+    Dim ExpansionSuccessful As Boolean
+    Dim SourcePath As String
+
+    Dim SafeToExpand As Boolean
+
+    CheckActiveMaster
+
+    If mMaster.Subprojects.Count = 0 Then Exit Sub
+
+    CountLoadStatus mInitialLoaded, _
+                    mInitialUnloaded, _
+                    mInitialUnknown
+
+    mFinalLoaded = mInitialLoaded
+    mFinalUnloaded = mInitialUnloaded
+    mFinalUnknown = mInitialUnknown
+
+    AddIssue SEV_INFO, "LOD-002", _
+             CStr(mMaster.FullName), _
+             "Initial loading status", _
+             "Loaded: " & mInitialLoaded & _
+             "; Unloaded: " & mInitialUnloaded & _
+             "; Unknown: " & mInitialUnknown, _
+             "Evaluate automatic expansion."
+
+    If Not AUTO_EXPAND_SUBPROJECTS Then
+
+        AddIssue SEV_INFO, "LOD-001", _
+                 CStr(mMaster.FullName), _
+                 "Automatic expansion", _
+                 "Automatic expansion disabled.", _
+                 "Expand inserted projects manually."
+
+        Exit Sub
+
+    End If
+
+    If mInitialUnloaded = 0 And mInitialUnknown = 0 Then
+
+        AddIssue SEV_PASS, "LOD-003", _
+                 CStr(mMaster.FullName), _
+                 "Subproject loading", _
+                 "All direct insertions already report loaded.", _
+                 "No expansion required."
+
+        Exit Sub
+
+    End If
+
+    '----------------------------------------------------------
+    ' Check direct source paths prior to requesting expansion.
+    '----------------------------------------------------------
+
+    SafeToExpand = True
+
+    For I = 1 To mMaster.Subprojects.Count
+
+        Set SP = Nothing
+
+        SourcePath = ""
+
+        On Error Resume Next
+
+        Err.Clear
+
+        Set SP = mMaster.Subprojects.Item(I)
+
+        If Not SP Is Nothing Then
+
+            SourcePath = ResolveSourcePath( _
+                         CStr(mMaster.FullName), CStr(SP.Path))
+
+        End If
+
+        E = Err.Number
+
+        Err.Clear
+
+        On Error GoTo 0
+
+        If E <> 0 Or Len(SourcePath) = 0 Then
+
+            SafeToExpand = False
+
+            AddIssue SEV_WARNING, "LOD-010", _
+                     CStr(mMaster.FullName), _
+                     "Insertion " & I, _
+                     "Source path cannot be verified before expansion.", _
+                     "Review the insertion source path."
+
+        ElseIf Not IsApprovedPath(SourcePath) Then
+
+            SafeToExpand = False
+
+            AddIssue SEV_WARNING, "LOD-011", _
+                     SourcePath, _
+                     "Insertion " & I, _
+                     "Source outside approved working directory.", _
+                     "Verify offline links before expansion."
+
+        ElseIf Not mFSO.FileExists(SourcePath) Then
+
+            SafeToExpand = False
+
+            AddIssue SEV_WARNING, "LOD-012", _
+                     SourcePath, _
+                     "Insertion " & I, _
+                     "Source file not found before expansion.", _
+                     "Verify the source file."
+
+        End If
+
+    Next I
+
+    If Not SafeToExpand Then
+
+        AddIssue SEV_WARNING, "LOD-013", _
+                 CStr(mMaster.FullName), _
+                 "Automatic expansion", _
+                 "Expansion skipped due to source path findings.", _
+                 "Review the individual project diagnostics."
+
+        Exit Sub
+
+    End If
+
+    '----------------------------------------------------------
+    ' Automatically expand the master outline.
+    '----------------------------------------------------------
+
+    For Attempt = 1 To MAX_EXPANSION_ATTEMPTS
+
+        mExpansionAttempts = Attempt
+
+        CheckActiveMaster
+
+        mDetail = "Expansion attempt " & _
+                  Attempt & " of " & MAX_EXPANSION_ATTEMPTS
+
+        mApp.StatusBar = _
+            "IMS V" & VERSION_NUMBER & _
+            " | Expanding subprojects" & _
+            " | Attempt " & Attempt & _
+            " of " & MAX_EXPANSION_ATTEMPTS & _
+            " | Elapsed " & ElapsedSeconds() & " sec"
+
+        DoEvents
+
+        CheckActiveMaster
+
+        ExpansionSuccessful = False
+
+        On Error Resume Next
+
+        Err.Clear
+
+        ExpansionSuccessful = _
+            mApp.OutlineShowTasks(OUTLINE_SHOW_ALL, True)
+
+        E = Err.Number
+        D = Err.Description
+
+        Err.Clear
+
+        On Error GoTo 0
+
+        If E <> 0 Then
+
+            AddIssue SEV_WARNING, "LOD-004", _
+                     CStr(mMaster.FullName), _
+                     "Expansion attempt " & Attempt, _
+                     "Outline expansion error: " & D, _
+                     "Use Gantt Chart view and expand manually.", E
+
+        ElseIf Not ExpansionSuccessful Then
+
+            AddIssue SEV_WARNING, "LOD-005", _
+                     CStr(mMaster.FullName), _
+                     "Expansion attempt " & Attempt, _
+                     "Outline expansion returned False.", _
+                     "Verify the active view."
+
+        Else
+
+            AddIssue SEV_INFO, "LOD-006", _
+                     CStr(mMaster.FullName), _
+                     "Expansion attempt " & Attempt, _
+                     "Outline expansion command completed.", _
+                     "Rechecking actual loading status."
+
+        End If
+
+        DoEvents
+
+        CheckActiveMaster
+
+        CountLoadStatus mFinalLoaded, _
+                        mFinalUnloaded, _
+                        mFinalUnknown
+
+        AddIssue SEV_INFO, "LOD-007", _
+                 CStr(mMaster.FullName), _
+                 "Expansion attempt " & Attempt, _
+                 "Loaded: " & mFinalLoaded & _
+                 "; Unloaded: " & mFinalUnloaded & _
+                 "; Unknown: " & mFinalUnknown, _
+                 "Continue project validation."
+
+        If mFinalUnloaded = 0 And mFinalUnknown = 0 Then
+
+            Exit For
+
+        End If
+
+    Next Attempt
+
+    If mFinalUnloaded = 0 And mFinalUnknown = 0 Then
+
+        AddIssue SEV_PASS, "LOD-008", _
+                 CStr(mMaster.FullName), _
+                 "Automatic expansion complete", _
+                 "All " & mFinalLoaded & _
+                 " direct insertions report loaded.", _
+                 "Proceed with normal validation."
+
+    Else
+
+        AddIssue SEV_WARNING, "LOD-009", _
+                 CStr(mMaster.FullName), _
+                 "Automatic expansion incomplete", _
+                 "Loaded: " & mFinalLoaded & _
+                 "; Unloaded: " & mFinalUnloaded & _
+                 "; Unknown: " & mFinalUnknown, _
+                 "Review SUB-003 and CMP-003 findings."
+
+    End If
+
+End Sub
+
+'====================================================================
+' SECTION 20 - REGISTER PROJECTS
 '====================================================================
 
 Private Sub RegisterProject(ByVal P As Object)
 
     Dim ProjectKey As String
-
     Dim BaseName As String
 
     ProjectKey = NormalizePath(CStr(P.FullName))
@@ -1350,7 +1707,7 @@ Private Sub RegisterProject(ByVal P As Object)
 
     mProjects.Add P
 
-    mProjectIndex.Add ProjectKey, P
+    mProjectIndex.Add ProjectKey, True
 
     BaseName = ProjectBaseName(CStr(P.Name))
 
@@ -1362,7 +1719,7 @@ Private Sub RegisterProject(ByVal P As Object)
             AddIssue SEV_BLOCKING, "PRJ-005", _
                      ProjectKey, BaseName, _
                      "Ambiguous project base file name.", _
-                     "Review duplicate file names and task ownership."
+                     "Review duplicate project names."
 
             mProjectNames(BaseName) = ""
 
@@ -1376,29 +1733,23 @@ Private Sub RegisterProject(ByVal P As Object)
 
 End Sub
 
-
 '====================================================================
-' SECTION 18 - PROJECT DISCOVERY
+' SECTION 21 - PROJECT DISCOVERY
 '====================================================================
 
 Private Sub DiscoverProjects()
 
     Dim P As Object
-
     Dim SP As Object
 
     Dim ProjectNumber As Long
-
     Dim SubNumber As Long
-
     Dim SubCount As Long
 
     Dim E As Long
-
     Dim D As String
 
     Dim FilePath As String
-
     Dim ReadOnlyFlag As Boolean
 
     RegisterProject mMaster
@@ -1441,28 +1792,24 @@ Private Sub DiscoverProjects()
 
             AddIssue SEV_UNVERIFIED, "PRJ-002", _
                      FilePath, "Project", _
-                     "Project does not have a supported file path.", _
-                     "Use a saved independent MPP working copy."
+                     "Unsupported or unsaved project path.", _
+                     "Use a saved MPP working copy."
 
         ElseIf Not mFSO.FileExists(FilePath) Then
 
             AddIssue SEV_CRITICAL, "PRJ-003", _
                      FilePath, "Project", _
                      "Source file cannot be located.", _
-                     "Verify source file location and access."
+                     "Verify file location and access."
 
         End If
 
-        If Len(mApprovedPath) > 0 Then
+        If Not IsApprovedPath(FilePath) Then
 
-            If Not IsApprovedPath(FilePath) Then
-
-                AddIssue SEV_CRITICAL, "PRJ-004", _
-                         FilePath, "Project", _
-                         "Project outside approved directory.", _
-                         "Verify working-copy source links."
-
-            End If
+            AddIssue SEV_CRITICAL, "PRJ-004", _
+                     FilePath, "Project", _
+                     "Project outside approved working directory.", _
+                     "Verify offline source links."
 
         End If
 
@@ -1475,7 +1822,6 @@ Private Sub DiscoverProjects()
         SubCount = P.Subprojects.Count
 
         E = Err.Number
-
         D = Err.Description
 
         Err.Clear
@@ -1496,7 +1842,7 @@ Private Sub DiscoverProjects()
                 AddIssue SEV_BLOCKING, "PRJ-007", _
                          FilePath, "Master IMS", _
                          "No inserted subprojects identified.", _
-                         "Activate the dynamically linked master IMS."
+                         "Activate the linked master IMS."
 
             End If
 
@@ -1511,7 +1857,6 @@ Private Sub DiscoverProjects()
                 Set SP = P.Subprojects.Item(SubNumber)
 
                 E = Err.Number
-
                 D = Err.Description
 
                 Err.Clear
@@ -1524,7 +1869,7 @@ Private Sub DiscoverProjects()
                              FilePath, _
                              "Insertion " & SubNumber, _
                              "Cannot access insertion: " & D, _
-                             "Verify source insertion accessibility.", E
+                             "Verify source insertion.", E
 
                 Else
 
@@ -1548,9 +1893,8 @@ Private Sub DiscoverProjects()
 
 End Sub
 
-
 '====================================================================
-' SECTION 19 - INDIVIDUAL SUBPROJECT VALIDATION
+' SECTION 22 - INDIVIDUAL SUBPROJECT VALIDATION
 '====================================================================
 
 Private Sub ValidateInsertion( _
@@ -1559,38 +1903,23 @@ Private Sub ValidateInsertion( _
     ByVal SubNumber As Long)
 
     Dim ParentPath As String
-
     Dim SourcePath As String
-
     Dim SubName As String
-
     Dim RecordName As String
 
     Dim Child As Object
-
     Dim SummaryTask As Object
 
     Dim V As Variant
 
     Dim E As Long
-
     Dim D As String
 
     Dim Linked As Boolean
-
     Dim Loaded As Boolean
-
     Dim ReadOnlyFlag As Boolean
 
-    Dim LinkOK As Boolean
-
-    Dim LoadOK As Boolean
-
-    Dim ReadOK As Boolean
-
     Dim BeforeStops As Long
-
-    Dim FoundByFallback As Boolean
 
     ParentPath = CStr(ParentProject.FullName)
 
@@ -1622,11 +1951,9 @@ Private Sub ValidateInsertion( _
     ' LINK STATUS
     '----------------------------------------------------------
 
-    LinkOK = ReadBooleanProperty( _
-             SP, "LinkToSource", Linked, _
-             ParentPath, RecordName, "CMP-002")
-
-    If LinkOK Then
+    If ReadBooleanProperty( _
+        SP, "LinkToSource", Linked, _
+        ParentPath, RecordName, "CMP-002") Then
 
         If Linked Then
 
@@ -1639,42 +1966,38 @@ Private Sub ValidateInsertion( _
             AddIssue SEV_BLOCKING, "SUB-002", _
                      ParentPath, RecordName, _
                      "LinkToSource=False.", _
-                     "Confirm whether the insertion should be linked."
+                     "Confirm whether insertion should be linked."
 
         End If
 
     End If
 
     '----------------------------------------------------------
-    ' LOADED STATUS
+    ' LOADING STATUS AFTER AUTOMATIC EXPANSION
     '----------------------------------------------------------
 
-    LoadOK = ReadBooleanProperty( _
-             SP, "IsLoaded", Loaded, _
-             ParentPath, RecordName, "CMP-003")
-
-    If LoadOK Then
+    If ReadBooleanProperty( _
+        SP, "IsLoaded", Loaded, _
+        ParentPath, RecordName, "CMP-003") Then
 
         If Not Loaded Then
 
             AddIssue SEV_BLOCKING, "SUB-003", _
                      ParentPath, RecordName, _
-                     "Subproject is not loaded.", _
-                     "Load the source subproject and rerun preflight."
+                     "Subproject still reports IsLoaded=False.", _
+                     "Expand the insertion and verify source access."
 
         End If
 
     End If
 
     '----------------------------------------------------------
-    ' READ ONLY STATUS
+    ' READ-ONLY STATUS
     '----------------------------------------------------------
 
-    ReadOK = ReadBooleanProperty( _
-             SP, "ReadOnly", ReadOnlyFlag, _
-             ParentPath, RecordName, "CMP-004")
-
-    If ReadOK Then
+    If ReadBooleanProperty( _
+        SP, "ReadOnly", ReadOnlyFlag, _
+        ParentPath, RecordName, "CMP-004") Then
 
         If ReadOnlyFlag Then
 
@@ -1705,7 +2028,7 @@ Private Sub ValidateInsertion( _
             AddIssue SEV_UNVERIFIED, "SUB-005", _
                      ParentPath, RecordName, _
                      "Source path unavailable: " & D, _
-                     "Verify the inserted source path.", E
+                     "Verify insertion source path.", E
 
         End If
 
@@ -1724,35 +2047,13 @@ Private Sub ValidateInsertion( _
 
     End If
 
-    SourcePath = Trim$(CStr(V))
-
-    If Len(SourcePath) = 0 Then
-
-        AddIssue SEV_UNVERIFIED, "SUB-006", _
-                 ParentPath, RecordName, _
-                 "Source path is empty.", _
-                 "Verify insertion source information."
-
-        Exit Sub
-
-    End If
-
     On Error Resume Next
 
     Err.Clear
 
-    If Not IsAbsoluteFilePath(SourcePath) Then
-
-        SourcePath = mFSO.BuildPath( _
-                     mFSO.GetParentFolderName(ParentPath), _
-                     SourcePath)
-
-    End If
-
-    SourcePath = NormalizePath(SourcePath)
+    SourcePath = ResolveSourcePath(ParentPath, CStr(V))
 
     E = Err.Number
-
     D = Err.Description
 
     Err.Clear
@@ -1763,8 +2064,8 @@ Private Sub ValidateInsertion( _
 
         AddIssue SEV_UNVERIFIED, "SUB-007", _
                  ParentPath, RecordName, _
-                 "Source path could not be resolved: " & D, _
-                 "Review the insertion's source file path.", E
+                 "Source path resolution failed: " & D, _
+                 "Review insertion source file path.", E
 
         Exit Sub
 
@@ -1775,47 +2076,31 @@ Private Sub ValidateInsertion( _
         AddIssue SEV_CRITICAL, "SUB-008", _
                  SourcePath, RecordName, _
                  "Inserted source file not found.", _
-                 "Verify the source file and directory."
+                 "Verify source file and directory."
 
     End If
 
-    If Len(mApprovedPath) > 0 Then
+    If Not IsApprovedPath(SourcePath) Then
 
-        If Not IsApprovedPath(SourcePath) Then
+        AddIssue SEV_CRITICAL, "SUB-009", _
+                 SourcePath, RecordName, _
+                 "Inserted source outside working directory.", _
+                 "Correct offline working-copy source link."
 
-            AddIssue SEV_CRITICAL, "SUB-009", _
-                     SourcePath, RecordName, _
-                     "Inserted source outside approved directory.", _
-                     "Correct the working-copy source link."
-
-        End If
+        Exit Sub
 
     End If
 
-    '----------------------------------------------------------
-    ' SOURCE PROJECT IDENTIFICATION
-    '----------------------------------------------------------
-
-    Set Child = FindSourceProject( _
-                SP, SourcePath, FoundByFallback)
+    Set Child = FindSourceProject(SP, SourcePath)
 
     If Child Is Nothing Then
 
         AddIssue SEV_UNVERIFIED, "SUB-010", _
                  SourcePath, RecordName, _
                  "Source project object could not be verified.", _
-                 "Open the correct source working copy and rerun."
+                 "Open the individual source MPP and rerun preflight."
 
         Exit Sub
-
-    End If
-
-    If FoundByFallback Then
-
-        AddIssue SEV_INFO, "SUB-011", _
-                 SourcePath, RecordName, _
-                 "Source identified using verified fallback.", _
-                 "Source FullName matched the insertion path."
 
     End If
 
@@ -1838,8 +2123,8 @@ Private Sub ValidateInsertion( _
 
         AddIssue SEV_PASS, "SUB-000", _
                  SourcePath, RecordName, _
-                 "Insertion checks passed. Linked=" & _
-                 CStr(Linked) & "; Loaded=" & CStr(Loaded) & _
+                 "Linked=" & CStr(Linked) & _
+                 "; Loaded=" & CStr(Loaded) & _
                  "; ReadOnly=" & CStr(ReadOnlyFlag), _
                  "No corrective action required."
 
@@ -1847,27 +2132,17 @@ Private Sub ValidateInsertion( _
 
 End Sub
 
-
 '====================================================================
-' SECTION 20 - VERIFIED SOURCE PROJECT IDENTIFICATION
+' SECTION 23 - FIND SOURCE PROJECT
 '====================================================================
 
 Private Function FindSourceProject( _
     ByVal SP As Object, _
-    ByVal SourcePath As String, _
-    ByRef UsedFallback As Boolean) As Object
+    ByVal SourcePath As String) As Object
 
     Dim Q As Object
-
     Dim Candidate As Object
-
     Dim CandidatePath As String
-
-    UsedFallback = False
-
-    '----------------------------------------------------------
-    ' Primary method: match open project full source path
-    '----------------------------------------------------------
 
     For Each Q In mApp.Projects
 
@@ -1898,10 +2173,8 @@ Private Function FindSourceProject( _
 
     Next Q
 
-    '----------------------------------------------------------
-    ' Fallback: accept SourceProject only when its full path
-    ' independently matches the expected source path.
-    '----------------------------------------------------------
+    ' Only accept a fallback object if its full file path
+    ' independently matches the expected child source path.
 
     On Error Resume Next
 
@@ -1919,11 +2192,7 @@ Private Function FindSourceProject( _
 
     On Error Resume Next
 
-    Err.Clear
-
     CandidatePath = NormalizePath(CStr(Candidate.FullName))
-
-    Err.Clear
 
     On Error GoTo 0
 
@@ -1932,48 +2201,39 @@ Private Function FindSourceProject( _
     If StrComp(CandidatePath, SourcePath, _
                vbTextCompare) = 0 Then
 
-        UsedFallback = True
-
         Set FindSourceProject = Candidate
 
     End If
 
 End Function
 
-
 '====================================================================
-' SECTION 21 - TASK AND RESOURCE INVENTORY
+' SECTION 24 - TASK AND RESOURCE INVENTORY
 '====================================================================
 
 Private Sub InventoryProjects()
 
     Dim P As Object
-
     Dim T As Object
-
     Dim R As Object
 
     Dim ProjectNumber As Long
 
     Dim ProjectPath As String
-
     Dim OwnerName As String
-
     Dim OwnerBase As String
-
     Dim ExpectedOwner As String
 
     Dim TaskKey As String
-
     Dim RecordName As String
 
     Dim V As Variant
 
     Dim E As Long
-
     Dim D As String
 
     Dim ScanCount As Long
+    Dim BeforeTasks As Long
 
     For ProjectNumber = 1 To mProjects.Count
 
@@ -1987,6 +2247,8 @@ Private Sub InventoryProjects()
 
         End If
 
+        BeforeTasks = mTasks.Count
+
         mDetail = ProjectPath
 
         mApp.StatusBar = _
@@ -1998,10 +2260,6 @@ Private Sub InventoryProjects()
 
         CheckActiveMaster
 
-        '------------------------------------------------------
-        ' INVENTORY RESOURCES
-        '------------------------------------------------------
-
         For Each R In P.Resources
 
             If Not R Is Nothing Then
@@ -2011,10 +2269,6 @@ Private Sub InventoryProjects()
             End If
 
         Next R
-
-        '------------------------------------------------------
-        ' INVENTORY TASKS
-        '------------------------------------------------------
 
         For Each T In P.Tasks
 
@@ -2031,6 +2285,12 @@ Private Sub InventoryProjects()
                 If T.ExternalTask Then
 
                     mExternalTasks = mExternalTasks + 1
+
+                ElseIf Len(CStr(T.Subproject)) > 0 Then
+
+                    ' Inserted-project wrapper.
+                    ' Descendant activities are inventoried
+                    ' through their respective source projects.
 
                 Else
 
@@ -2060,7 +2320,7 @@ Private Sub InventoryProjects()
                         AddIssue SEV_UNVERIFIED, "TSK-003", _
                                  ProjectPath, RecordName, _
                                  "Task owner has no usable value.", _
-                                 "Verify the activity's source project.", _
+                                 "Verify the activity source project.", _
                                  0, TaskKey
 
                     Else
@@ -2074,7 +2334,7 @@ Private Sub InventoryProjects()
                             AddIssue SEV_UNVERIFIED, "TSK-003", _
                                      ProjectPath, RecordName, _
                                      "Task owner is empty.", _
-                                     "Investigate the task's source project.", _
+                                     "Verify the source project.", _
                                      0, TaskKey
 
                         ElseIf Not mProjectNames.Exists(OwnerBase) Then
@@ -2123,6 +2383,12 @@ Private Sub InventoryProjects()
 
         Next T
 
+        AddIssue SEV_INFO, "INV-001", _
+                 ProjectPath, "Project inventory", _
+                 "Owned tasks: " & _
+                 CStr(mTasks.Count - BeforeTasks), _
+                 "Compare with expected project activity count."
+
     Next ProjectNumber
 
     If mTasks.Count = 0 Then
@@ -2130,7 +2396,7 @@ Private Sub InventoryProjects()
         AddIssue SEV_BLOCKING, "TSK-006", "", _
                  "Task inventory", _
                  "No eligible tasks identified.", _
-                 "Verify project selection and ownership matching."
+                 "Verify project ownership and loading."
 
     End If
 
@@ -2139,42 +2405,26 @@ Private Sub InventoryProjects()
         AddIssue SEV_WARNING, "RES-001", "", _
                  "Resource inventory", _
                  "No resource records identified.", _
-                 "Confirm whether resource removal is necessary."
+                 "Confirm whether removal is necessary."
 
     End If
 
-    If mExternalTasks > 0 Then
+    ' One aggregate informational record rather than
+    ' thousands of warnings for existing custom dates.
 
-        AddIssue SEV_INFO, "TSK-007", "", _
-                 "External task references", _
-                 CStr(mExternalTasks) & _
-                 " external task rows excluded from inventory.", _
-                 "Review cross-project dependencies as necessary."
-
-    End If
-
-    If mManualTasks > 0 Then
-
-        AddIssue SEV_INFO, "TSK-008", "", _
-                 "Manual tasks", _
-                 CStr(mManualTasks) & _
-                 " manually scheduled tasks identified.", _
-                 "Manual tasks are excluded from reconciliation."
-
-    End If
-
-    If mInactiveTasks > 0 Then
-
-        AddIssue SEV_INFO, "TSK-009", "", _
-                 "Inactive tasks", _
-                 CStr(mInactiveTasks) & _
-                 " inactive tasks identified.", _
-                 "Inactive tasks are excluded from reconciliation."
-
-    End If
+    AddIssue SEV_INFO, "DAT-002", "", _
+             "Existing date inventory", _
+             "Existing Start8: " & mExistingStart8 & _
+             "; Existing Finish8: " & mExistingFinish8 & _
+             "; Tasks affected: " & mExistingDates, _
+             "Overwrite authorization: " & _
+             CStr(ALLOW_DATE_OVERWRITE)
 
 End Sub
 
+'====================================================================
+' SECTION 25 - INVENTORY INDIVIDUAL ACTIVITY
+'====================================================================
 
 Private Sub InventoryOwnedTask( _
     ByVal T As Object, _
@@ -2182,7 +2432,8 @@ Private Sub InventoryOwnedTask( _
     ByVal ProjectPath As String, _
     ByVal TaskKey As String)
 
-    Dim RecordName As String
+    Dim HasStart8 As Boolean
+    Dim HasFinish8 As Boolean
 
     If mTaskIndex.Exists(TaskKey) Then Exit Sub
 
@@ -2193,8 +2444,6 @@ Private Sub InventoryOwnedTask( _
     mOwners.Add P
 
     mAssignments = mAssignments + T.Assignments.Count
-
-    RecordName = "Task UID " & CStr(T.UniqueID)
 
     If T.Manual Then
 
@@ -2214,27 +2463,47 @@ Private Sub InventoryOwnedTask( _
 
     Else
 
-        If IsDate(T.Start8) Or IsDate(T.Finish8) Then
+        HasStart8 = IsDate(T.Start8)
+
+        HasFinish8 = IsDate(T.Finish8)
+
+        If HasStart8 Then
+
+            mExistingStart8 = mExistingStart8 + 1
+
+        End If
+
+        If HasFinish8 Then
+
+            mExistingFinish8 = mExistingFinish8 + 1
+
+        End If
+
+        If HasStart8 Or HasFinish8 Then
 
             mExistingDates = mExistingDates + 1
 
-            If ALLOW_DATE_OVERWRITE Then
-
-                AddIssue SEV_WARNING, "DAT-002", _
-                         ProjectPath, RecordName, _
-                         "Existing Start8 or Finish8 will be replaced.", _
-                         "Confirm existing date data is preserved.", _
-                         0, TaskKey
-
-            Else
+            If Not ALLOW_DATE_OVERWRITE Then
 
                 AddIssue SEV_BLOCKING, "DAT-001", _
-                         ProjectPath, RecordName, _
-                         "Existing Start8 or Finish8 data detected.", _
-                         "Preserve custom dates or authorize overwrite.", _
+                         ProjectPath, _
+                         "Task UID " & T.UniqueID, _
+                         "Existing Start8 or Finish8 data.", _
+                         "Authorize date overwrite.", _
                          0, TaskKey
 
             End If
+
+        End If
+
+        If Not IsDate(T.Start) Or Not IsDate(T.Finish) Then
+
+            AddIssue SEV_BLOCKING, "DAT-003", _
+                     ProjectPath, _
+                     "Task UID " & T.UniqueID, _
+                     "Forecast Start or Finish is not a date.", _
+                     "Resolve undefined forecast dates.", _
+                     0, TaskKey
 
         End If
 
@@ -2242,15 +2511,13 @@ Private Sub InventoryOwnedTask( _
 
 End Sub
 
-
 '====================================================================
-' SECTION 22 - UNRELATED OPEN PROJECT VALIDATION
+' SECTION 26 - UNRELATED PROJECT VALIDATION
 '====================================================================
 
 Private Sub ValidateOpenProjects()
 
     Dim Q As Object
-
     Dim FilePath As String
 
     For Each Q In mApp.Projects
@@ -2269,15 +2536,15 @@ Private Sub ValidateOpenProjects()
 
                 AddIssue SEV_WARNING, "PRJ-008", _
                          FilePath, "Open project", _
-                         "Unrelated open project identified.", _
-                         "Close before full resource removal."
+                         "Additional open project identified.", _
+                         "Close unrelated schedules before conversion."
 
             Else
 
                 AddIssue SEV_BLOCKING, "PRJ-008", _
                          FilePath, "Open project", _
                          "Unrelated project remains open.", _
-                         "Close unrelated projects and rerun."
+                         "Close unrelated schedules and rerun."
 
             End If
 
@@ -2287,17 +2554,14 @@ Private Sub ValidateOpenProjects()
 
 End Sub
 
-
 '====================================================================
-' SECTION 23 - ISSUE SUMMARY REPORT
+' SECTION 27 - ISSUE SUMMARY
 '====================================================================
 
 Private Sub WriteIssueSummary()
 
     Dim Key As Variant
-
     Dim Parts As Variant
-
     Dim Authorization As String
 
     For Each Key In mIssueCounts.Keys
@@ -2313,11 +2577,9 @@ Private Sub WriteIssueSummary()
     Next Key
 
     mSummary.WriteLine ""
-
     mSummary.WriteLine "PREFLIGHT SUMMARY"
 
-    mSummary.WriteLine _
-        "Version" & vbTab & VERSION_NUMBER
+    mSummary.WriteLine "Version" & vbTab & VERSION_NUMBER
 
     mSummary.WriteLine _
         "Master" & vbTab & CleanText(mMaster.FullName)
@@ -2341,6 +2603,27 @@ Private Sub WriteIssueSummary()
         "Repeated references" & vbTab & mDuplicate
 
     mSummary.WriteLine _
+        "Initially loaded" & vbTab & mInitialLoaded
+
+    mSummary.WriteLine _
+        "Initially unloaded" & vbTab & mInitialUnloaded
+
+    mSummary.WriteLine _
+        "Initially unknown" & vbTab & mInitialUnknown
+
+    mSummary.WriteLine _
+        "Finally loaded" & vbTab & mFinalLoaded
+
+    mSummary.WriteLine _
+        "Finally unloaded" & vbTab & mFinalUnloaded
+
+    mSummary.WriteLine _
+        "Finally unknown" & vbTab & mFinalUnknown
+
+    mSummary.WriteLine _
+        "Expansion attempts" & vbTab & mExpansionAttempts
+
+    mSummary.WriteLine _
         "Tasks" & vbTab & mTasks.Count
 
     mSummary.WriteLine _
@@ -2362,7 +2645,16 @@ Private Sub WriteIssueSummary()
         "Assignments" & vbTab & mAssignments
 
     mSummary.WriteLine _
-        "Existing date fields" & vbTab & mExistingDates
+        "Existing Start8" & vbTab & mExistingStart8
+
+    mSummary.WriteLine _
+        "Existing Finish8" & vbTab & mExistingFinish8
+
+    mSummary.WriteLine _
+        "Existing date tasks" & vbTab & mExistingDates
+
+    mSummary.WriteLine _
+        "Date overwrite authorized" & vbTab & ALLOW_DATE_OVERWRITE
 
     mSummary.WriteLine _
         "Critical" & vbTab & SeverityCount(SEV_CRITICAL)
@@ -2389,31 +2681,27 @@ Private Sub WriteIssueSummary()
         "Stop occurrences" & vbTab & StopCount()
 
     mSummary.WriteLine _
-        "Affected project identifiers" & vbTab & _
-        mAffectedProjects.Count
+        "Affected projects" & vbTab & mAffectedProjects.Count
 
     mSummary.WriteLine _
-        "Affected task identifiers" & vbTab & _
-        mAffectedTasks.Count
+        "Affected tasks" & vbTab & mAffectedTasks.Count
 
     mSummary.WriteLine _
-        "Approved folder" & vbTab & mApprovedPath
+        "Working directory" & vbTab & mApprovedPath
 
     mSummary.WriteLine _
-        "Pool confirmation" & vbTab & _
-        POOLS_VERIFIED_DISCONNECTED
+        "Pool confirmation" & vbTab & POOLS_VERIFIED_DISCONNECTED
 
     mSummary.WriteLine _
-        "Backup confirmation" & vbTab & _
-        BACKUPS_VERIFIED
+        "Backup confirmation" & vbTab & BACKUPS_VERIFIED
 
     If StopCount() > 0 Then
 
-        Authorization = "NOT AUTHORIZED - DIAGNOSTIC STOPS"
+        Authorization = "NOT AUTHORIZED"
 
     ElseIf PREFLIGHT_ONLY Then
 
-        Authorization = "PREFLIGHT ONLY - NO EXECUTION"
+        Authorization = "PREFLIGHT ONLY - CHECKS PASSED"
 
     Else
 
@@ -2421,8 +2709,7 @@ Private Sub WriteIssueSummary()
 
     End If
 
-    mSummary.WriteLine _
-        "Authorization" & vbTab & Authorization
+    mSummary.WriteLine "Authorization" & vbTab & Authorization
 
     mSummary.WriteLine _
         "Elapsed seconds" & vbTab & ElapsedSeconds()
@@ -2433,25 +2720,14 @@ Private Sub WriteIssueSummary()
 
 End Sub
 
-
 '====================================================================
-' SECTION 24 - PREFLIGHT DASHBOARD
+' SECTION 28 - PREFLIGHT DASHBOARD
 '====================================================================
 
 Private Function BuildPreflightDashboard() As String
 
     Dim S As String
-
     Dim StatusText As String
-
-    Dim OwnerErrors As Long
-
-    OwnerErrors = _
-        IssueCount("TSK-001") + _
-        IssueCount("TSK-002") + _
-        IssueCount("TSK-003") + _
-        IssueCount("TSK-004") + _
-        IssueCount("TSK-005")
 
     If StopCount() > 0 Then
 
@@ -2463,7 +2739,7 @@ Private Function BuildPreflightDashboard() As String
 
     Else
 
-        StatusText = "ELIGIBLE FOR FINAL CONFIRMATION"
+        StatusText = "ELIGIBLE FOR CONFIRMATION"
 
     End If
 
@@ -2471,19 +2747,38 @@ Private Function BuildPreflightDashboard() As String
 
     S = S & vbCrLf & vbCrLf & "PROJECT INVENTORY"
 
-    S = S & vbCrLf & "Projects: " & mProjects.Count
-
-    S = S & " | Linked: " & mLinked
-
-    S = S & " | Nested: " & mNested
+    S = S & vbCrLf & _
+        "Projects: " & mProjects.Count & _
+        " | Linked: " & mLinked
 
     S = S & vbCrLf & _
-        "Tasks: " & Format$(mTasks.Count, "#,##0")
+        "Activities: " & Format$(mTasks.Count, "#,##0")
 
-    S = S & " | Resources: " & Format$(mResources, "#,##0")
+    S = S & vbCrLf & _
+        "Resources: " & Format$(mResources, "#,##0")
 
     S = S & vbCrLf & _
         "Assignments: " & Format$(mAssignments, "#,##0")
+
+    S = S & vbCrLf & vbCrLf & "SUBPROJECT LOADING"
+
+    S = S & vbCrLf & _
+        "Initially loaded: " & mInitialLoaded
+
+    S = S & vbCrLf & _
+        "Initially unloaded: " & mInitialUnloaded
+
+    S = S & vbCrLf & _
+        "Loaded after expansion: " & mFinalLoaded
+
+    S = S & vbCrLf & _
+        "Still unloaded: " & mFinalUnloaded
+
+    S = S & vbCrLf & _
+        "Unknown load status: " & mFinalUnknown
+
+    S = S & vbCrLf & _
+        "Expansion attempts: " & mExpansionAttempts
 
     S = S & vbCrLf & vbCrLf & "VALIDATION RESULTS"
 
@@ -2500,126 +2795,90 @@ Private Function BuildPreflightDashboard() As String
     S = S & vbCrLf & _
         "Warnings: " & SeverityCount(SEV_WARNING)
 
-    S = S & " | Information: " & SeverityCount(SEV_INFO)
-
     S = S & vbCrLf & _
         "Total stop occurrences: " & StopCount()
 
-    S = S & vbCrLf & vbCrLf & "ISSUE BREAKDOWN"
+    S = S & vbCrLf & vbCrLf & "DATE BACKUP INVENTORY"
 
     S = S & vbCrLf & _
-        "Read-only findings: " & _
-        (IssueCount("PRJ-001") + IssueCount("SUB-004"))
+        "Existing Start8: " & mExistingStart8
 
     S = S & vbCrLf & _
-        "Missing source findings: " & _
-        (IssueCount("PRJ-003") + IssueCount("SUB-008"))
+        "Existing Finish8: " & mExistingFinish8
 
     S = S & vbCrLf & _
-        "Unlinked: " & mUnlinked & _
-        " | Unloaded: " & IssueCount("SUB-003")
-
-    S = S & vbCrLf & _
-        "Repeated references: " & mDuplicate
-
-    S = S & vbCrLf & _
-        "Ownership findings: " & OwnerErrors
-
-    S = S & vbCrLf & _
-        "Existing Start8/Finish8: " & mExistingDates
-
-    S = S & vbCrLf & _
-        "Affected projects: " & mAffectedProjects.Count
-
-    S = S & " | Tasks: " & mAffectedTasks.Count
+        "Overwrite authorized: " & ALLOW_DATE_OVERWRITE
 
     S = S & vbCrLf & vbCrLf & _
         "STATUS: " & StatusText
 
     S = S & vbCrLf & _
-        "No schedule modifications requested."
+        "Elapsed: " & ElapsedSeconds() & " seconds"
 
     S = S & vbCrLf & _
-        "Elapsed: " & ElapsedSeconds() & " sec"
+        "No task or resource edits requested."
 
     BuildPreflightDashboard = S
 
 End Function
 
-
 '====================================================================
-' SECTION 25 - FINAL EXECUTION AUTHORIZATION
+' SECTION 29 - EXECUTION AUTHORIZATION
 '====================================================================
 
 Private Sub AssertExecutionReady()
 
     Dim P As Object
-
     Dim Q As Object
-
     Dim SP As Object
-
-    Dim T As Object
-
-    Dim ProjectNumber As Long
-
-    Dim SubNumber As Long
-
-    Dim FilePath As String
-
-    Dim SourcePath As String
-
     Dim Child As Object
 
-    Dim UsedFallback As Boolean
+    Dim FilePath As String
+    Dim SourcePath As String
+
+    Dim Insertions As Long
 
     CheckActiveMaster
 
     If PREFLIGHT_ONLY Then
 
-        Err.Raise vbObjectError + 3310, _
-                  "IMS V3.3.0", _
-                  "Preflight-only mode remains enabled."
+        Err.Raise vbObjectError + 33110, , _
+            "Preflight-only mode remains enabled."
 
     End If
 
     If StopCount() > 0 Then
 
-        Err.Raise vbObjectError + 3311, _
-                  "IMS V3.3.0", _
-                  "Unresolved diagnostic stop conditions remain."
+        Err.Raise vbObjectError + 33111, , _
+            "Unresolved diagnostic stop conditions remain."
 
     End If
 
     If Not POOLS_VERIFIED_DISCONNECTED Then
 
-        Err.Raise vbObjectError + 3312, _
-                  "IMS V3.3.0", _
-                  "Resource sharing has not been confirmed disconnected."
+        Err.Raise vbObjectError + 33112, , _
+            "Confirm resource sharing is disconnected."
 
     End If
 
     If Not BACKUPS_VERIFIED Then
 
-        Err.Raise vbObjectError + 3313, _
-                  "IMS V3.3.0", _
-                  "Independent backups have not been confirmed."
+        Err.Raise vbObjectError + 33113, , _
+            "Confirm independent backups exist."
 
     End If
 
     If Len(mApprovedPath) = 0 Then
 
-        Err.Raise vbObjectError + 3314, _
-                  "IMS V3.3.0", _
-                  "Approved working directory is required."
+        Err.Raise vbObjectError + 33114, , _
+            "Working directory could not be verified."
 
     End If
 
     If Not mFSO.FolderExists(mApprovedPath) Then
 
-        Err.Raise vbObjectError + 3315, _
-                  "IMS V3.3.0", _
-                  "Approved directory does not exist."
+        Err.Raise vbObjectError + 33115, , _
+            "Working directory does not exist."
 
     End If
 
@@ -2629,17 +2888,14 @@ Private Sub AssertExecutionReady()
 
         If Not mProjectIndex.Exists(FilePath) Then
 
-            Err.Raise vbObjectError + 3316, _
-                      "IMS V3.3.0", _
-                      "Unexpected open project: " & Q.FullName
+            Err.Raise vbObjectError + 33116, , _
+                "Unexpected open project: " & Q.FullName
 
         End If
 
     Next Q
 
-    For ProjectNumber = 1 To mProjects.Count
-
-        Set P = mProjects(ProjectNumber)
+    For Each P In mProjects
 
         FilePath = NormalizePath(CStr(P.FullName))
 
@@ -2647,203 +2903,103 @@ Private Sub AssertExecutionReady()
 
         If Not mProjectIndex.Exists(FilePath) Then
 
-            Err.Raise vbObjectError + 3317, _
-                      "IMS V3.3.0", _
-                      "Project identity changed after preflight."
+            Err.Raise vbObjectError + 33117, , _
+                "Project identity changed after preflight."
 
         End If
 
         If P.ReadOnly Then
 
-            Err.Raise vbObjectError + 3318, _
-                      "IMS V3.3.0", _
-                      "Project is read-only: " & FilePath
+            Err.Raise vbObjectError + 33118, , _
+                "Project is read-only: " & FilePath
 
         End If
 
         If Not IsApprovedPath(FilePath) Then
 
-            Err.Raise vbObjectError + 3319, _
-                      "IMS V3.3.0", _
-                      "Project outside approved directory."
+            Err.Raise vbObjectError + 33119, , _
+                "Project outside approved working directory."
 
         End If
 
         If Not mFSO.FileExists(FilePath) Then
 
-            Err.Raise vbObjectError + 3320, _
-                      "IMS V3.3.0", _
-                      "Source file is unavailable."
+            Err.Raise vbObjectError + 33120, , _
+                "Source file is unavailable."
 
         End If
 
-        For SubNumber = 1 To P.Subprojects.Count
+        For Each SP In P.Subprojects
 
-            Set SP = P.Subprojects.Item(SubNumber)
+            Insertions = Insertions + 1
 
             If Not SP.LinkToSource Then
 
-                Err.Raise vbObjectError + 3321, _
-                          "IMS V3.3.0", _
-                          "An insertion is no longer linked."
+                Err.Raise vbObjectError + 33121, , _
+                    "An insertion is no longer linked."
 
             End If
 
             If Not SP.IsLoaded Then
 
-                Err.Raise vbObjectError + 3322, _
-                          "IMS V3.3.0", _
-                          "An insertion is no longer loaded."
+                Err.Raise vbObjectError + 33122, , _
+                    "An insertion is no longer loaded."
 
             End If
 
             If SP.ReadOnly Then
 
-                Err.Raise vbObjectError + 3323, _
-                          "IMS V3.3.0", _
-                          "An insertion became read-only."
+                Err.Raise vbObjectError + 33123, , _
+                    "An insertion became read-only."
 
             End If
 
-            SourcePath = Trim$(CStr(SP.Path))
-
-            If Len(SourcePath) = 0 Then
-
-                Err.Raise vbObjectError + 3324, _
-                          "IMS V3.3.0", _
-                          "An insertion source path is missing."
-
-            End If
-
-            If Not IsAbsoluteFilePath(SourcePath) Then
-
-                SourcePath = mFSO.BuildPath( _
-                    mFSO.GetParentFolderName(FilePath), _
-                    SourcePath)
-
-            End If
-
-            SourcePath = NormalizePath(SourcePath)
+            SourcePath = ResolveSourcePath( _
+                         FilePath, CStr(SP.Path))
 
             If Not mProjectIndex.Exists(SourcePath) Then
 
-                Err.Raise vbObjectError + 3325, _
-                          "IMS V3.3.0", _
-                          "Insertion source changed after preflight."
+                Err.Raise vbObjectError + 33124, , _
+                    "Insertion source changed after preflight."
 
             End If
 
             If Not IsApprovedPath(SourcePath) Then
 
-                Err.Raise vbObjectError + 3326, _
-                          "IMS V3.3.0", _
-                          "Insertion outside approved directory."
+                Err.Raise vbObjectError + 33125, , _
+                    "Insertion outside approved directory."
 
             End If
 
-            Set Child = FindSourceProject( _
-                        SP, SourcePath, UsedFallback)
+            Set Child = FindSourceProject(SP, SourcePath)
 
             If Child Is Nothing Then
 
-                Err.Raise vbObjectError + 3327, _
-                          "IMS V3.3.0", _
-                          "Cannot verify the insertion source."
+                Err.Raise vbObjectError + 33126, , _
+                    "Unable to verify insertion source."
 
             End If
 
-        Next SubNumber
+        Next SP
 
-    Next ProjectNumber
+    Next P
 
-    If Not ALLOW_DATE_OVERWRITE Then
+    If Insertions <> mLinked Then
 
-        For Each T In mTasks
-
-            If Not T.Summary Then
-
-                If IsDate(T.Start8) Or IsDate(T.Finish8) Then
-
-                    Err.Raise vbObjectError + 3328, _
-                              "IMS V3.3.0", _
-                              "Protected custom date fields contain data."
-
-                End If
-
-            End If
-
-        Next T
+        Err.Raise vbObjectError + 33127, , _
+            "The number of linked insertions has changed."
 
     End If
 
 End Sub
 
-
 '====================================================================
-' SECTION 26 - ORIGINAL 36-FIELD SCHEDULE CAPTURE
+' SECTION 30 - DEFINE SNAPSHOT FIELD NAMES
 '====================================================================
 
-Private Sub CaptureOriginalSchedule()
+Private Sub InitializeFieldNames()
 
-    Dim N As Long
-
-    Dim I As Long
-
-    Dim T As Object
-
-    Dim P As Object
-
-    Dim Fields As Variant
-
-    Dim Headers As Variant
-
-    N = mTasks.Count
-
-    If N < 1 Then
-
-        Err.Raise vbObjectError + 3330, _
-                  "IMS V3.3.0", _
-                  "No tasks available for schedule capture."
-
-    End If
-
-    ReDim mOrigStart(1 To N)
-
-    ReDim mOrigFinish(1 To N)
-
-    ReDim mOrigDuration(1 To N)
-
-    ReDim mOrigActualStart(1 To N)
-
-    ReDim mOrigActualFinish(1 To N)
-
-    ReDim mOrigPercent(1 To N)
-
-    ReDim mOrigConstraint(1 To N)
-
-    ReDim mOrigConstraintDate(1 To N)
-
-    ReDim mOrigProject(1 To N)
-
-    ReDim mOrigUID(1 To N)
-
-    ReDim mOrigName(1 To N)
-
-    ReDim mOrigPred(1 To N)
-
-    ReDim mOrigSucc(1 To N)
-
-    ReDim mIsManual(1 To N)
-
-    ReDim mIsSummary(1 To N)
-
-    ReDim mIsActive(1 To N)
-
-    Set mOriginal = CreateReport("IMS_Original")
-
-    Set mExceptions = CreateReport("IMS_Exceptions")
-
-    Headers = Array( _
+    mFieldNames = Array( _
         "Project", "ID", "UniqueID", "Name", _
         "WBS", "OutlineLevel", "Summary", "Milestone", _
         "Manual", "Active", "Start", "Finish", _
@@ -2855,15 +3011,77 @@ Private Sub CaptureOriginalSchedule()
         "ConstraintDate", "Deadline", "Predecessors", _
         "Successors", "TotalSlack", "Critical", _
         "BaselineStart", "BaselineFinish", _
-        "Start8", "Finish8")
+        "Start8", "Finish8", "PhysicalPercentComplete", _
+        "Stop", "Resume", "TaskType", "EffortDriven", _
+        "TaskCalendar", "Assignments")
 
-    mOriginal.WriteLine BuildRow(Headers)
+End Sub
+
+'====================================================================
+' SECTION 31 - READ CURRENT TASK VALUES
+'====================================================================
+
+Private Function ReadTaskValues( _
+    ByVal T As Object, _
+    ByVal P As Object) As Variant
+
+    ReadTaskValues = Array( _
+        CStr(P.FullName), T.ID, T.UniqueID, T.Name, _
+        T.WBS, T.OutlineLevel, T.Summary, T.Milestone, _
+        T.Manual, T.Active, T.Start, T.Finish, _
+        T.Duration, T.ActualStart, T.ActualFinish, _
+        T.ActualDuration, T.RemainingDuration, _
+        T.PercentComplete, T.Work, T.ActualWork, _
+        T.RemainingWork, T.Cost, T.ActualCost, _
+        T.RemainingCost, T.FixedCost, T.ConstraintType, _
+        T.ConstraintDate, T.Deadline, T.Predecessors, _
+        T.Successors, T.TotalSlack, T.Critical, _
+        T.BaselineStart, T.BaselineFinish, _
+        T.Start8, T.Finish8, T.PhysicalPercentComplete, _
+        T.Stop, T.Resume, T.Type, T.EffortDriven, _
+        T.Calendar, T.Assignments.Count)
+
+End Function
+
+'====================================================================
+' SECTION 32 - ORIGINAL SCHEDULE CAPTURE
+'====================================================================
+
+Private Sub CaptureOriginalSchedule()
+
+    Dim I As Long
+    Dim J As Long
+    Dim N As Long
+
+    Dim T As Object
+    Dim P As Object
+
+    Dim Values As Variant
+
+    N = mTasks.Count
+
+    If N < 1 Then
+
+        Err.Raise vbObjectError + 33130, , _
+            "No activities available for schedule capture."
+
+    End If
+
+    ReDim mSnapshot(0 To LAST_FIELD, 1 To N)
+
+    Set mOriginal = CreateReport("IMS_Original")
+
+    Set mExceptions = CreateReport("IMS_Exceptions")
+
+    mOriginal.WriteLine BuildRow(mFieldNames)
 
     mExceptions.WriteLine BuildRow(Array( _
-        "Project", "UniqueID", "TaskName", "Exception", _
-        "OriginalStart", "FinalStart", _
-        "OriginalFinish", "FinalFinish", _
-        "OriginalDuration", "FinalDuration"))
+        "Project", _
+        "UniqueID", _
+        "TaskName", _
+        "Field", _
+        "OriginalOrExpected", _
+        "FinalOrObserved"))
 
     For I = 1 To N
 
@@ -2873,53 +3091,15 @@ Private Sub CaptureOriginalSchedule()
 
         mDetail = P.Name & " | UID " & T.UniqueID
 
-        mOrigProject(I) = CStr(P.FullName)
+        Values = ReadTaskValues(T, P)
 
-        mOrigUID(I) = CLng(T.UniqueID)
+        For J = 0 To LAST_FIELD
 
-        mOrigName(I) = CStr(T.Name)
+            mSnapshot(J, I) = Values(J)
 
-        mOrigStart(I) = T.Start
+        Next J
 
-        mOrigFinish(I) = T.Finish
-
-        mOrigDuration(I) = T.Duration
-
-        mOrigActualStart(I) = T.ActualStart
-
-        mOrigActualFinish(I) = T.ActualFinish
-
-        mOrigPercent(I) = CLng(T.PercentComplete)
-
-        mOrigConstraint(I) = CLng(T.ConstraintType)
-
-        mOrigConstraintDate(I) = T.ConstraintDate
-
-        mOrigPred(I) = CStr(T.Predecessors)
-
-        mOrigSucc(I) = CStr(T.Successors)
-
-        mIsManual(I) = CBool(T.Manual)
-
-        mIsSummary(I) = CBool(T.Summary)
-
-        mIsActive(I) = CBool(T.Active)
-
-        Fields = Array( _
-            mOrigProject(I), T.ID, T.UniqueID, T.Name, _
-            T.WBS, T.OutlineLevel, T.Summary, T.Milestone, _
-            T.Manual, T.Active, T.Start, T.Finish, _
-            T.Duration, T.ActualStart, T.ActualFinish, _
-            T.ActualDuration, T.RemainingDuration, _
-            T.PercentComplete, T.Work, T.ActualWork, _
-            T.RemainingWork, T.Cost, T.ActualCost, _
-            T.RemainingCost, T.FixedCost, T.ConstraintType, _
-            T.ConstraintDate, T.Deadline, T.Predecessors, _
-            T.Successors, T.TotalSlack, T.Critical, _
-            T.BaselineStart, T.BaselineFinish, _
-            T.Start8, T.Finish8)
-
-        mOriginal.WriteLine BuildRow(Fields)
+        mOriginal.WriteLine BuildRow(Values)
 
         If I Mod REFRESH_INTERVAL = 0 Then
 
@@ -2935,9 +3115,8 @@ Private Sub CaptureOriginalSchedule()
 
 End Sub
 
-
 '====================================================================
-' SECTION 27 - BACKUP START8 AND FINISH8
+' SECTION 33 - START8 AND FINISH8 OVERWRITE
 '====================================================================
 
 Private Sub BackupScheduleDates()
@@ -2950,79 +3129,86 @@ Private Sub BackupScheduleDates()
 
         Set T = mTasks(I)
 
-        mDetail = mOrigProject(I) & _
-                  " | UID " & mOrigUID(I)
+        mDetail = CStr(mSnapshot(F_PROJECT, I)) & _
+                  " | UID " & mSnapshot(F_UID, I)
 
-        If CLng(T.UniqueID) <> mOrigUID(I) Then
+        If CLng(T.UniqueID) <> CLng(mSnapshot(F_UID, I)) Then
 
-            Err.Raise vbObjectError + 3340, _
-                      "IMS V3.3.0", _
-                      "Task identity changed before date backup."
+            Err.Raise vbObjectError + 33140, , _
+                "Task identity changed before date backup."
 
         End If
 
-        If Not mIsSummary(I) Then
+        If Not CBool(mSnapshot(F_SUMMARY, I)) Then
 
             If Not ALLOW_DATE_OVERWRITE Then
 
                 If IsDate(T.Start8) Or IsDate(T.Finish8) Then
 
-                    Err.Raise vbObjectError + 3341, _
-                              "IMS V3.3.0", _
-                              "Protected Start8/Finish8 data detected."
+                    Err.Raise vbObjectError + 33141, , _
+                        "Existing protected date data detected."
 
                 End If
 
             End If
 
-            If IsDate(mOrigStart(I)) Then
+            If Not IsDate(mSnapshot(F_START, I)) Or _
+               Not IsDate(mSnapshot(F_FINISH, I)) Then
 
-                T.Start8 = CDate(mOrigStart(I))
-
-                If Not IsDate(T.Start8) Then
-
-                    Err.Raise vbObjectError + 3342, _
-                              "IMS V3.3.0", _
-                              "Start8 backup missing."
-
-                End If
-
-                If CDate(T.Start8) <> CDate(mOrigStart(I)) Then
-
-                    Err.Raise vbObjectError + 3343, _
-                              "IMS V3.3.0", _
-                              "Start8 verification failed."
-
-                End If
+                Err.Raise vbObjectError + 33142, , _
+                    "Undefined forecast dates detected."
 
             End If
 
-            If IsDate(mOrigFinish(I)) Then
+            '--------------------------------------------------
+            ' OVERWRITE START8 AND FINISH8
+            '--------------------------------------------------
 
-                T.Finish8 = CDate(mOrigFinish(I))
+            T.Start8 = CDate(mSnapshot(F_START, I))
 
-                If Not IsDate(T.Finish8) Then
+            T.Finish8 = CDate(mSnapshot(F_FINISH, I))
 
-                    Err.Raise vbObjectError + 3344, _
-                              "IMS V3.3.0", _
-                              "Finish8 backup missing."
+            mDateBackups = mDateBackups + 1
 
-                End If
+        End If
 
-                If CDate(T.Finish8) <> CDate(mOrigFinish(I)) Then
+        If I Mod REFRESH_INTERVAL = 0 Then
 
-                    Err.Raise vbObjectError + 3345, _
-                              "IMS V3.3.0", _
-                              "Finish8 verification failed."
+            UpdateProgress I, mTasks.Count
 
-                End If
+        End If
+
+    Next I
+
+    '----------------------------------------------------------
+    ' INDEPENDENT SECOND PASS - VERIFY ALL DATE BACKUPS
+    ' BEFORE DELETING ANY RESOURCES
+    '----------------------------------------------------------
+
+    mPhase = "Verifying Start8 and Finish8"
+
+    For I = 1 To mTasks.Count
+
+        Set T = mTasks(I)
+
+        mDetail = CStr(mSnapshot(F_PROJECT, I)) & _
+                  " | UID " & mSnapshot(F_UID, I)
+
+        If Not CBool(mSnapshot(F_SUMMARY, I)) Then
+
+            If Not SameDate(T.Start8, _
+                mSnapshot(F_START, I)) Then
+
+                Err.Raise vbObjectError + 33143, , _
+                    "Start8 backup verification failed."
 
             End If
 
-            If IsDate(mOrigStart(I)) Or _
-               IsDate(mOrigFinish(I)) Then
+            If Not SameDate(T.Finish8, _
+                mSnapshot(F_FINISH, I)) Then
 
-                mDateBackups = mDateBackups + 1
+                Err.Raise vbObjectError + 33144, , _
+                    "Finish8 backup verification failed."
 
             End If
 
@@ -3038,26 +3224,21 @@ Private Sub BackupScheduleDates()
 
 End Sub
 
-
 '====================================================================
-' SECTION 28 - RESOURCE DELETION
+' SECTION 34 - RESOURCE DELETION
 '====================================================================
 
 Private Sub DeleteProjectResources()
 
     Dim ProjectNumber As Long
-
     Dim J As Long
 
     Dim P As Object
-
     Dim R As Object
 
-    Dim ResourceName As String
-
-    Dim ResourceUID As String
-
     Dim FilePath As String
+    Dim ResourceName As String
+    Dim ResourceUID As String
 
     For ProjectNumber = mProjects.Count To 1 Step -1
 
@@ -3071,17 +3252,15 @@ Private Sub DeleteProjectResources()
 
         If P.ReadOnly Then
 
-            Err.Raise vbObjectError + 3350, _
-                      "IMS V3.3.0", _
-                      "Project became read-only."
+            Err.Raise vbObjectError + 33150, , _
+                "Project became read-only."
 
         End If
 
         If Not IsApprovedPath(FilePath) Then
 
-            Err.Raise vbObjectError + 3351, _
-                      "IMS V3.3.0", _
-                      "Resource deletion outside approved directory."
+            Err.Raise vbObjectError + 33151, , _
+                "Resource deletion outside approved directory."
 
         End If
 
@@ -3125,25 +3304,24 @@ Private Sub DeleteProjectResources()
 
 End Sub
 
-
 '====================================================================
-' SECTION 29 - RESIDUAL WORK AND COST REMOVAL
+' SECTION 35 - RESIDUAL WORK AND COST REMOVAL
 '====================================================================
 
 Private Sub ClearResidualValues()
 
-    Dim T As Object
-
     Dim I As Long
+
+    Dim T As Object
 
     For I = 1 To mTasks.Count
 
         Set T = mTasks(I)
 
-        mDetail = mOrigProject(I) & _
-                  " | UID " & mOrigUID(I)
+        mDetail = CStr(mSnapshot(F_PROJECT, I)) & _
+                  " | UID " & mSnapshot(F_UID, I)
 
-        If Not mIsSummary(I) Then
+        If Not CBool(mSnapshot(F_SUMMARY, I)) Then
 
             If T.Assignments.Count = 0 Then
 
@@ -3185,9 +3363,8 @@ Private Sub ClearResidualValues()
 
 End Sub
 
-
 '====================================================================
-' SECTION 30 - RECALCULATION
+' SECTION 36 - CALCULATE ENTIRE IMS
 '====================================================================
 
 Private Sub RecalculateIMS()
@@ -3204,9 +3381,8 @@ Private Sub RecalculateIMS()
 
         If Not mProjectIndex.Exists(FilePath) Then
 
-            Err.Raise vbObjectError + 3360, _
-                      "IMS V3.3.0", _
-                      "Unexpected open project before recalculation."
+            Err.Raise vbObjectError + 33160, , _
+                "Unexpected open project before recalculation."
 
         End If
 
@@ -3220,30 +3396,79 @@ Private Sub RecalculateIMS()
 
     If Not mApp.CalculateAll Then
 
-        Err.Raise vbObjectError + 3361, _
-                  "IMS V3.3.0", _
-                  "Microsoft Project recalculation failed."
+        Err.Raise vbObjectError + 33161, , _
+            "Microsoft Project recalculation failed."
 
     End If
 
 End Sub
 
+'====================================================================
+' SECTION 37 - EXACT DATE COMPARISON
+'====================================================================
+
+Private Function SameDate( _
+    ByVal A As Variant, _
+    ByVal B As Variant) As Boolean
+
+    If IsNull(A) Or IsNull(B) Then
+
+        SameDate = (IsNull(A) And IsNull(B))
+
+    ElseIf IsDate(A) And IsDate(B) Then
+
+        SameDate = (CDbl(CDate(A)) = CDbl(CDate(B)))
+
+    ElseIf Not IsDate(A) And Not IsDate(B) Then
+
+        SameDate = (CStr(A) = CStr(B))
+
+    Else
+
+        SameDate = False
+
+    End If
+
+End Function
+
+Private Function SameValue( _
+    ByVal A As Variant, _
+    ByVal B As Variant) As Boolean
+
+    If IsNull(A) Or IsNull(B) Then
+
+        SameValue = (IsNull(A) And IsNull(B))
+
+    ElseIf IsError(A) Or IsError(B) Then
+
+        SameValue = False
+
+    Else
+
+        SameValue = (CStr(A) = CStr(B))
+
+    End If
+
+End Function
 
 '====================================================================
-' SECTION 31 - CONSERVATIVE DURATION RECONCILIATION
+' SECTION 38 - INDIVIDUAL TASK RECONCILIATION
 '====================================================================
 
-Private Function EligibleDurationMismatch( _
+Private Function RepairTask( _
     ByVal T As Object, _
-    ByVal I As Long) As Boolean
+    ByVal I As Long) As Long
 
-    If mIsSummary(I) Then Exit Function
+    Dim Corrections As Long
 
-    If mIsManual(I) Then Exit Function
+    Dim OriginalStart As Variant
+    Dim OriginalFinish As Variant
 
-    If Not mIsActive(I) Then Exit Function
+    If CBool(mSnapshot(F_SUMMARY, I)) Then Exit Function
 
-    If mOrigPercent(I) <> 0 Then Exit Function
+    If CBool(mSnapshot(F_MANUAL, I)) Then Exit Function
+
+    If Not CBool(mSnapshot(F_ACTIVE, I)) Then Exit Function
 
     If T.Summary Then Exit Function
 
@@ -3251,43 +3476,156 @@ Private Function EligibleDurationMismatch( _
 
     If Not T.Active Then Exit Function
 
-    If T.PercentComplete <> 0 Then Exit Function
+    If CLng(T.UniqueID) <> CLng(mSnapshot(F_UID, I)) Then
 
-    If IsDate(mOrigActualStart(I)) Then Exit Function
+        Err.Raise vbObjectError + 33170, , _
+            "Task identity changed during reconciliation."
 
-    If IsDate(T.ActualStart) Then Exit Function
+    End If
 
-    If Not IsNumeric(mOrigDuration(I)) Then Exit Function
+    OriginalStart = mSnapshot(F_ACTSTART, I)
 
-    If Not IsNumeric(T.Duration) Then Exit Function
+    OriginalFinish = mSnapshot(F_ACTFINISH, I)
 
-    EligibleDurationMismatch = _
-        (CDbl(T.Duration) <> CDbl(mOrigDuration(I)))
+    '----------------------------------------------------------
+    ' COMPLETED ACTIVITIES
+    '----------------------------------------------------------
+
+    If IsDate(OriginalFinish) Then
+
+        If IsDate(OriginalStart) Then
+
+            If Not SameDate(T.ActualStart, OriginalStart) Then
+
+                T.ActualStart = OriginalStart
+
+                Corrections = Corrections + 1
+
+            End If
+
+        End If
+
+        If Not SameDate(T.ActualFinish, OriginalFinish) Then
+
+            T.ActualFinish = OriginalFinish
+
+            Corrections = Corrections + 1
+
+        End If
+
+    '----------------------------------------------------------
+    ' IN-PROGRESS ACTIVITIES
+    '----------------------------------------------------------
+
+    ElseIf IsDate(OriginalStart) Then
+
+        If IsDate(T.ActualFinish) Then
+
+            T.ActualFinish = OriginalFinish
+
+            Corrections = Corrections + 1
+
+        End If
+
+        If Not SameDate(T.ActualStart, OriginalStart) Then
+
+            T.ActualStart = OriginalStart
+
+            Corrections = Corrections + 1
+
+        End If
+
+        If T.RemainingDuration <> _
+           mSnapshot(F_REMDURATION, I) Then
+
+            T.RemainingDuration = _
+                mSnapshot(F_REMDURATION, I)
+
+            Corrections = Corrections + 1
+
+        End If
+
+        If T.ActualDuration <> _
+           mSnapshot(F_ACTDURATION, I) Then
+
+            T.ActualDuration = _
+                mSnapshot(F_ACTDURATION, I)
+
+            Corrections = Corrections + 1
+
+        End If
+
+    '----------------------------------------------------------
+    ' NOT-STARTED ACTIVITIES
+    '----------------------------------------------------------
+
+    ElseIf CLng(mSnapshot(F_PERCENT, I)) = 0 Then
+
+        If IsDate(T.ActualStart) Or _
+           IsDate(T.ActualFinish) Or _
+           T.PercentComplete <> 0 Then
+
+            T.PercentComplete = 0
+
+            Corrections = Corrections + 1
+
+        End If
+
+        If IsDate(T.ActualStart) Then
+
+            T.ActualStart = OriginalStart
+
+            Corrections = Corrections + 1
+
+        End If
+
+        If T.Duration <> mSnapshot(F_DURATION, I) Then
+
+            T.Duration = mSnapshot(F_DURATION, I)
+
+            Corrections = Corrections + 1
+
+        End If
+
+    End If
+
+    '----------------------------------------------------------
+    ' RESTORE PHYSICAL PROGRESS
+    '----------------------------------------------------------
+
+    If T.PhysicalPercentComplete <> _
+       mSnapshot(F_PHYSICAL, I) Then
+
+        T.PhysicalPercentComplete = _
+            mSnapshot(F_PHYSICAL, I)
+
+        Corrections = Corrections + 1
+
+    End If
+
+    RepairTask = Corrections
 
 End Function
 
+'====================================================================
+' SECTION 39 - SCHEDULE RECONCILIATION
+'====================================================================
 
-Private Sub ReconcileDurations()
+Private Sub ReconcileSchedule()
 
     Dim PassNumber As Long
-
     Dim I As Long
 
     Dim T As Object
 
-    Dim MismatchCount As Long
-
-    Dim PreviousMismatch As Long
-
     Dim Changes As Long
+    Dim PreviousChanges As Long
 
-    PreviousMismatch = mTasks.Count + 1
+    PreviousChanges = -1
 
-    For PassNumber = 1 To MAX_PASSES
+    For PassNumber = 1 To MAX_REPAIR_PASSES
 
         mPhase = "Reconciliation pass " & PassNumber
-
-        MismatchCount = 0
 
         Changes = 0
 
@@ -3295,14 +3633,10 @@ Private Sub ReconcileDurations()
 
             Set T = mTasks(I)
 
-            mDetail = mOrigProject(I) & _
-                      " | UID " & mOrigUID(I)
+            mDetail = CStr(mSnapshot(F_PROJECT, I)) & _
+                      " | UID " & mSnapshot(F_UID, I)
 
-            If EligibleDurationMismatch(T, I) Then
-
-                MismatchCount = MismatchCount + 1
-
-            End If
+            Changes = Changes + RepairTask(T, I)
 
             If I Mod REFRESH_INTERVAL = 0 Then
 
@@ -3312,7 +3646,16 @@ Private Sub ReconcileDurations()
 
         Next I
 
-        If MismatchCount = 0 Then
+        mPasses = PassNumber
+
+        mCorrections = mCorrections + Changes
+
+        mPerformance.WriteLine _
+            "Pass " & PassNumber & _
+            " corrections: " & Changes & _
+            vbTab & "0" & vbTab & ElapsedSeconds()
+
+        If Changes = 0 Then
 
             LogPhase
 
@@ -3320,283 +3663,262 @@ Private Sub ReconcileDurations()
 
         End If
 
-        If MismatchCount >= PreviousMismatch Then
-
-            mPerformance.WriteLine _
-                "Stopped - no reconciliation improvement" & _
-                vbTab & "0" & vbTab & ElapsedSeconds()
-
-            LogPhase
-
-            Exit For
-
-        End If
-
-        PreviousMismatch = MismatchCount
-
-        For I = 1 To mTasks.Count
-
-            Set T = mTasks(I)
-
-            mDetail = mOrigProject(I) & _
-                      " | UID " & mOrigUID(I)
-
-            If EligibleDurationMismatch(T, I) Then
-
-                T.Duration = mOrigDuration(I)
-
-                Changes = Changes + 1
-
-            End If
-
-            If I Mod REFRESH_INTERVAL = 0 Then
-
-                UpdateProgress I, mTasks.Count
-
-            End If
-
-        Next I
-
-        If Changes > 0 Then
-
-            RecalculateIMS
-
-            mPasses = mPasses + 1
-
-        End If
+        RecalculateIMS
 
         LogPhase
 
-        If Changes = 0 Then Exit For
+        If PreviousChanges = Changes Then
+
+            mPerformance.WriteLine _
+                "Repeated correction count; stopping reconciliation" & _
+                vbTab & "0" & vbTab & ElapsedSeconds()
+
+            Exit For
+
+        End If
+
+        PreviousChanges = Changes
 
     Next PassNumber
 
 End Sub
 
+'====================================================================
+' SECTION 40 - IDENTIFY DATE FIELDS
+'====================================================================
+
+Private Function IsScheduleDateField( _
+    ByVal FieldIndex As Long) As Boolean
+
+    Select Case FieldIndex
+
+        Case F_START, _
+             F_FINISH, _
+             F_ACTSTART, _
+             F_ACTFINISH, _
+             F_CONSTRAINTDATE, _
+             F_DEADLINE, _
+             F_BLSTART, _
+             F_BLFINISH, _
+             F_START8, _
+             F_FINISH8, _
+             F_STOP, _
+             F_RESUME
+
+            IsScheduleDateField = True
+
+        Case Else
+
+            IsScheduleDateField = False
+
+    End Select
+
+End Function
 
 '====================================================================
-' SECTION 32 - FINAL SCHEDULE VALIDATION
+' SECTION 41 - RECORD FIELD EXCEPTION
+'====================================================================
+
+Private Sub RecordFieldException( _
+    ByVal I As Long, _
+    ByVal FieldIndex As Long, _
+    ByVal ExpectedValue As Variant, _
+    ByVal ObservedValue As Variant)
+
+    mExceptionCount = mExceptionCount + 1
+
+    Select Case FieldIndex
+
+        Case F_START
+
+            mStartChanges = mStartChanges + 1
+
+        Case F_FINISH
+
+            mFinishChanges = mFinishChanges + 1
+
+        Case F_ACTSTART
+
+            mActualStartChanges = mActualStartChanges + 1
+
+        Case F_ACTFINISH
+
+            mActualFinishChanges = mActualFinishChanges + 1
+
+        Case F_DURATION
+
+            mDurationChanges = mDurationChanges + 1
+
+        Case F_ACTDURATION
+
+            mActualDurationChanges = _
+                mActualDurationChanges + 1
+
+        Case F_REMDURATION
+
+            mRemainingDurationChanges = _
+                mRemainingDurationChanges + 1
+
+        Case F_PERCENT, F_PHYSICAL
+
+            mProgressChanges = mProgressChanges + 1
+
+        Case F_PRED, F_SUCC
+
+            mLogicChanges = mLogicChanges + 1
+
+        Case F_CONSTRAINT, F_CONSTRAINTDATE
+
+            mConstraintChanges = mConstraintChanges + 1
+
+        Case F_BLSTART, F_BLFINISH
+
+            mBaselineChanges = mBaselineChanges + 1
+
+        Case F_START8, F_FINISH8
+
+            mBackupChanges = mBackupChanges + 1
+
+        Case F_WORK, F_ACTWORK, F_REMWORK
+
+            mWorkExceptions = mWorkExceptions + 1
+
+        Case F_COST, F_ACTCOST, F_REMCOST, F_FIXEDCOST
+
+            mCostExceptions = mCostExceptions + 1
+
+    End Select
+
+    mExceptions.WriteLine BuildRow(Array( _
+        mSnapshot(F_PROJECT, I), _
+        mSnapshot(F_UID, I), _
+        mSnapshot(F_NAME, I), _
+        mFieldNames(FieldIndex), _
+        ExpectedValue, _
+        ObservedValue))
+
+End Sub
+
+'====================================================================
+' SECTION 42 - FINAL SCHEDULE VALIDATION
 '====================================================================
 
 Private Sub ValidateFinalSchedule()
 
     Dim I As Long
-
-    Dim ProjectNumber As Long
+    Dim J As Long
 
     Dim T As Object
-
     Dim P As Object
-
     Dim R As Object
 
-    Dim Difference As String
+    Dim Values As Variant
+
+    Dim ExpectedValue As Variant
+    Dim ObservedValue As Variant
+
+    Dim CompareField As Boolean
+    Dim Different As Boolean
+
+    Dim PreviousExceptions As Long
 
     For I = 1 To mTasks.Count
 
         Set T = mTasks(I)
 
-        Difference = ""
+        Set P = mOwners(I)
 
-        mDetail = mOrigProject(I) & _
-                  " | UID " & mOrigUID(I)
+        mDetail = CStr(mSnapshot(F_PROJECT, I)) & _
+                  " | UID " & mSnapshot(F_UID, I)
 
-        If CLng(T.UniqueID) <> mOrigUID(I) Then
+        PreviousExceptions = mExceptionCount
 
-            Difference = Difference & "UniqueID changed; "
+        Values = ReadTaskValues(T, P)
 
-        End If
+        mRemainingAssignments = _
+            mRemainingAssignments + _
+            CLng(Values(F_ASSIGNMENTS))
 
-        If CleanText(T.Start) <> _
-           CleanText(mOrigStart(I)) Then
+        For J = 0 To LAST_FIELD
 
-            mStartChanges = mStartChanges + 1
+            CompareField = True
 
-            Difference = Difference & "Start changed; "
+            ExpectedValue = mSnapshot(J, I)
 
-        End If
+            ObservedValue = Values(J)
 
-        If CleanText(T.Finish) <> _
-           CleanText(mOrigFinish(I)) Then
+            '--------------------------------------------------
+            ' WORK AND COST MUST BE ZERO
+            '--------------------------------------------------
 
-            mFinishChanges = mFinishChanges + 1
+            Select Case J
 
-            Difference = Difference & "Finish changed; "
+                Case F_WORK, _
+                     F_ACTWORK, _
+                     F_REMWORK, _
+                     F_COST, _
+                     F_ACTCOST, _
+                     F_REMCOST, _
+                     F_FIXEDCOST, _
+                     F_ASSIGNMENTS
 
-        End If
+                    ExpectedValue = 0
 
-        If CleanText(T.Duration) <> _
-           CleanText(mOrigDuration(I)) Then
+                Case F_START8
 
-            mDurationChanges = mDurationChanges + 1
+                    If CBool(mSnapshot(F_SUMMARY, I)) Then
 
-            Difference = Difference & "Duration changed; "
+                        CompareField = False
 
-        End If
+                    Else
 
-        If CleanText(T.ActualStart) <> _
-           CleanText(mOrigActualStart(I)) Then
+                        ExpectedValue = mSnapshot(F_START, I)
 
-            Difference = Difference & "Actual Start changed; "
+                    End If
 
-        End If
+                Case F_FINISH8
 
-        If CleanText(T.ActualFinish) <> _
-           CleanText(mOrigActualFinish(I)) Then
+                    If CBool(mSnapshot(F_SUMMARY, I)) Then
 
-            Difference = Difference & "Actual Finish changed; "
+                        CompareField = False
 
-        End If
+                    Else
 
-        If CLng(T.PercentComplete) <> mOrigPercent(I) Then
+                        ExpectedValue = mSnapshot(F_FINISH, I)
 
-            Difference = Difference & _
-                         "Percent Complete changed; "
+                    End If
 
-        End If
+            End Select
 
-        If CLng(T.ConstraintType) <> mOrigConstraint(I) Then
+            If CompareField Then
 
-            Difference = Difference & _
-                         "Constraint type changed; "
+                If IsScheduleDateField(J) Then
 
-        End If
+                    Different = Not SameDate( _
+                        ExpectedValue, ObservedValue)
 
-        If CleanText(T.ConstraintDate) <> _
-           CleanText(mOrigConstraintDate(I)) Then
+                Else
 
-            Difference = Difference & _
-                         "Constraint date changed; "
+                    Different = Not SameValue( _
+                        ExpectedValue, ObservedValue)
 
-        End If
+                End If
 
-        If CStr(T.Predecessors) <> mOrigPred(I) Or _
-           CStr(T.Successors) <> mOrigSucc(I) Then
+                If Different Then
 
-            mLogicChanges = mLogicChanges + 1
-
-            Difference = Difference & _
-                         "Relationship text changed; "
-
-        End If
-
-        If CBool(T.Manual) <> mIsManual(I) Then
-
-            Difference = Difference & _
-                         "Scheduling mode changed; "
-
-        End If
-
-        If CBool(T.Active) <> mIsActive(I) Then
-
-            Difference = Difference & _
-                         "Active status changed; "
-
-        End If
-
-        If T.Assignments.Count > 0 Then
-
-            mRemainingAssignments = _
-                mRemainingAssignments + T.Assignments.Count
-
-            Difference = Difference & _
-                         "Assignments remain; "
-
-        End If
-
-        If Not mIsSummary(I) Then
-
-            If T.Work <> 0 Then
-
-                Difference = Difference & "Work remains; "
-
-            End If
-
-            If T.ActualWork <> 0 Then
-
-                Difference = Difference & "Actual Work remains; "
-
-            End If
-
-            If T.RemainingWork <> 0 Then
-
-                Difference = Difference & _
-                             "Remaining Work remains; "
-
-            End If
-
-            If T.FixedCost <> 0 Then
-
-                Difference = Difference & _
-                             "Fixed Cost remains; "
-
-            End If
-
-            If T.Cost <> 0 Then
-
-                Difference = Difference & "Cost remains; "
-
-            End If
-
-            If T.ActualCost <> 0 Then
-
-                Difference = Difference & _
-                             "Actual Cost remains; "
-
-            End If
-
-            If T.RemainingCost <> 0 Then
-
-                Difference = Difference & _
-                             "Remaining Cost remains; "
-
-            End If
-
-            If IsDate(mOrigStart(I)) Then
-
-                If Not IsDate(T.Start8) Then
-
-                    Difference = Difference & _
-                                 "Start8 missing; "
-
-                ElseIf CDate(T.Start8) <> _
-                       CDate(mOrigStart(I)) Then
-
-                    Difference = Difference & _
-                                 "Start8 mismatch; "
+                    RecordFieldException I, J, _
+                                         ExpectedValue, _
+                                         ObservedValue
 
                 End If
 
             End If
 
-            If IsDate(mOrigFinish(I)) Then
+        Next J
 
-                If Not IsDate(T.Finish8) Then
+        If mExceptionCount > PreviousExceptions Then
 
-                    Difference = Difference & _
-                                 "Finish8 missing; "
-
-                ElseIf CDate(T.Finish8) <> _
-                       CDate(mOrigFinish(I)) Then
-
-                    Difference = Difference & _
-                                 "Finish8 mismatch; "
-
-                End If
-
-            End If
-
-        End If
-
-        If Len(Difference) > 0 Then
-
-            mExceptionCount = mExceptionCount + 1
-
-            mExceptions.WriteLine BuildRow(Array( _
-                mOrigProject(I), mOrigUID(I), mOrigName(I), _
-                Difference, mOrigStart(I), T.Start, _
-                mOrigFinish(I), T.Finish, _
-                mOrigDuration(I), T.Duration))
+            mAffectedFinalTasks = mAffectedFinalTasks + 1
 
         End If
 
@@ -3609,12 +3931,10 @@ Private Sub ValidateFinalSchedule()
     Next I
 
     '----------------------------------------------------------
-    ' FINAL RESOURCE INVENTORY
+    ' FINAL RESOURCE SHEET VALIDATION
     '----------------------------------------------------------
 
-    For ProjectNumber = 1 To mProjects.Count
-
-        Set P = mProjects(ProjectNumber)
+    For Each P In mProjects
 
         mDetail = CStr(P.FullName)
 
@@ -3622,19 +3942,23 @@ Private Sub ValidateFinalSchedule()
 
             If Not R Is Nothing Then
 
-                mRemainingResources = _
-                    mRemainingResources + 1
+                mRemainingResources = mRemainingResources + 1
+
+                mExceptionCount = mExceptionCount + 1
 
                 mExceptions.WriteLine BuildRow(Array( _
-                    P.FullName, R.UniqueID, R.Name, _
-                    "RESOURCE RECORD REMAINS", _
-                    "", "", "", "", "", ""))
+                    P.FullName, _
+                    R.UniqueID, _
+                    R.Name, _
+                    "Resource record", _
+                    "Deleted", _
+                    "Still present"))
 
             End If
 
         Next R
 
-    Next ProjectNumber
+    Next P
 
     mExceptions.Close
 
@@ -3642,9 +3966,8 @@ Private Sub ValidateFinalSchedule()
 
 End Sub
 
-
 '====================================================================
-' SECTION 33 - COMPLETION DASHBOARD
+' SECTION 43 - COMPLETION DASHBOARD
 '====================================================================
 
 Private Function BuildCompletionDashboard() As String
@@ -3655,7 +3978,7 @@ Private Function BuildCompletionDashboard() As String
        mRemainingResources = 0 And _
        mRemainingAssignments = 0 Then
 
-        S = "PROCESS COMPLETE - NO CHECKED EXCEPTIONS"
+        S = "VALIDATION PASSED - NO CHECKED EXCEPTIONS"
 
     Else
 
@@ -3664,16 +3987,16 @@ Private Function BuildCompletionDashboard() As String
     End If
 
     S = S & vbCrLf & vbCrLf & _
-        "Version: " & VERSION_NUMBER
+        "IMS Resource Removal V" & VERSION_NUMBER
 
     S = S & vbCrLf & _
-        "Projects processed: " & mProjects.Count
+        "Projects: " & mProjects.Count & _
+        " | Activities: " & Format$(mTasks.Count, "#,##0")
 
     S = S & vbCrLf & _
-        "Tasks captured: " & Format$(mTasks.Count, "#,##0")
+        "Date backups: " & Format$(mDateBackups, "#,##0")
 
-    S = S & vbCrLf & _
-        "Date backups: " & mDateBackups
+    S = S & vbCrLf & vbCrLf & "RESOURCE REMOVAL"
 
     S = S & vbCrLf & _
         "Resources deleted: " & mDeleted
@@ -3685,48 +4008,68 @@ Private Function BuildCompletionDashboard() As String
         "Assignments remaining: " & mRemainingAssignments
 
     S = S & vbCrLf & _
-        "Residual work cleared: " & mWorkCleared
+        "Nonzero work fields: " & mWorkExceptions
 
     S = S & vbCrLf & _
-        "Fixed costs cleared: " & mCostsCleared
+        "Nonzero cost fields: " & mCostExceptions
+
+    S = S & vbCrLf & vbCrLf & "DATE VALIDATION"
 
     S = S & vbCrLf & _
-        "Reconciliation passes: " & mPasses
+        "Start: " & mStartChanges & _
+        " | Finish: " & mFinishChanges
+
+    S = S & vbCrLf & _
+        "Actual Start: " & mActualStartChanges & _
+        " | Actual Finish: " & mActualFinishChanges
+
+    S = S & vbCrLf & _
+        "Duration: " & mDurationChanges
+
+    S = S & vbCrLf & _
+        "Actual Duration: " & mActualDurationChanges
+
+    S = S & vbCrLf & _
+        "Remaining Duration: " & mRemainingDurationChanges
+
+    S = S & vbCrLf & _
+        "Progress changes: " & mProgressChanges
+
+    S = S & vbCrLf & _
+        "Logic field changes: " & mLogicChanges
+
+    S = S & vbCrLf & _
+        "Constraint changes: " & mConstraintChanges
+
+    S = S & vbCrLf & _
+        "Baseline changes: " & mBaselineChanges
+
+    S = S & vbCrLf & _
+        "Date backup changes: " & mBackupChanges
 
     S = S & vbCrLf & vbCrLf & _
-        "SCHEDULE VALIDATION"
+        "Repair passes: " & mPasses
+
+    S = S & " | Corrections: " & mCorrections
 
     S = S & vbCrLf & _
-        "Start differences: " & mStartChanges
+        "Tasks with exceptions: " & mAffectedFinalTasks
 
     S = S & vbCrLf & _
-        "Finish differences: " & mFinishChanges
-
-    S = S & vbCrLf & _
-        "Duration differences: " & mDurationChanges
-
-    S = S & vbCrLf & _
-        "Relationship differences: " & mLogicChanges
-
-    S = S & vbCrLf & _
-        "Tasks with exceptions: " & mExceptionCount
+        "Total exception rows: " & mExceptionCount
 
     S = S & vbCrLf & _
         "Elapsed seconds: " & ElapsedSeconds()
 
     S = S & vbCrLf & vbCrLf & _
-        "No MPP files automatically saved."
-
-    S = S & vbCrLf & _
-        "Review results before saving."
+        "No MPP files automatically saved or closed."
 
     BuildCompletionDashboard = S
 
 End Function
 
-
 '====================================================================
-' SECTION 34 - PROGRESS AND ELAPSED TIME
+' SECTION 44 - PERFORMANCE MONITORING
 '====================================================================
 
 Private Function ElapsedSeconds() As Long
@@ -3734,7 +4077,6 @@ Private Function ElapsedSeconds() As Long
     ElapsedSeconds = DateDiff("s", mStarted, Now)
 
 End Function
-
 
 Private Sub UpdateProgress( _
     ByVal CurrentRecord As Long, _
@@ -3760,7 +4102,6 @@ Private Sub UpdateProgress( _
 
     mApp.StatusBar = S
 
-    ' Avoid yielding control during destructive processing.
     If Not mChangesStarted Then
 
         DoEvents
@@ -3771,19 +4112,16 @@ Private Sub UpdateProgress( _
 
 End Sub
 
-
 Private Sub CheckActiveMaster()
 
     If Not (mApp.ActiveProject Is mMaster) Then
 
-        Err.Raise vbObjectError + 3370, _
-                  "IMS V3.3.0", _
-                  "Active master project changed during processing."
+        Err.Raise vbObjectError + 33180, , _
+            "The active master project changed during processing."
 
     End If
 
 End Sub
-
 
 Private Sub LogPhase()
 
@@ -3800,17 +4138,14 @@ Private Sub LogPhase()
 
 End Sub
 
-
 '====================================================================
-' SECTION 35 - CENTRAL CLEANUP
+' SECTION 45 - CENTRAL CLEANUP
 '====================================================================
 
 Private Sub CleanupRun()
 
     Dim DisplayStyle As Long
-
     Dim FinalMessage As String
-
     Dim RestoreWarning As String
 
     On Error Resume Next
@@ -3845,7 +4180,7 @@ Private Sub CleanupRun()
     End If
 
     '----------------------------------------------------------
-    ' CLOSE REPORT FILES
+    ' CLOSE REPORTS
     '----------------------------------------------------------
 
     If Not mDiagnostic Is Nothing Then
@@ -3876,14 +4211,15 @@ Private Sub CleanupRun()
 
         mPerformance.WriteLine _
             "TOTAL" & vbTab & _
-            ElapsedSeconds() & vbTab & ElapsedSeconds()
+            ElapsedSeconds() & vbTab & _
+            ElapsedSeconds()
 
         mPerformance.Close
 
     End If
 
     '----------------------------------------------------------
-    ' RESTORE ORIGINAL APPLICATION SETTINGS
+    ' RESTORE APPLICATION SETTINGS
     '----------------------------------------------------------
 
     If mSettingsCaptured Then
@@ -3901,7 +4237,7 @@ Private Sub CleanupRun()
             RestoreWarning = RestoreWarning & vbCrLf & _
                 "WARNING: Verify calculation settings."
 
-            DisplayStyle = vbExclamation
+            If Not mFailed Then DisplayStyle = vbExclamation
 
         End If
 
@@ -3914,7 +4250,7 @@ Private Sub CleanupRun()
             RestoreWarning = RestoreWarning & vbCrLf & _
                 "WARNING: Verify screen updating."
 
-            DisplayStyle = vbExclamation
+            If Not mFailed Then DisplayStyle = vbExclamation
 
         End If
 
@@ -3931,10 +4267,6 @@ Private Sub CleanupRun()
         End If
 
     End If
-
-    '----------------------------------------------------------
-    ' PREPARE FINAL MESSAGE
-    '----------------------------------------------------------
 
     FinalMessage = mResult
 
@@ -3956,99 +4288,45 @@ Private Sub CleanupRun()
     End If
 
     '----------------------------------------------------------
-    ' RELEASE REPORT OBJECTS
+    ' RELEASE OBJECTS
     '----------------------------------------------------------
 
     Set mDiagnostic = Nothing
-
     Set mPerformance = Nothing
-
     Set mOriginal = Nothing
-
     Set mExceptions = Nothing
-
     Set mSummary = Nothing
 
-    '----------------------------------------------------------
-    ' RELEASE COLLECTIONS AND DICTIONARIES
-    '----------------------------------------------------------
-
     Set mTasks = Nothing
-
     Set mOwners = Nothing
-
     Set mProjects = Nothing
 
     Set mProjectIndex = Nothing
-
     Set mProjectNames = Nothing
-
     Set mTaskIndex = Nothing
 
     Set mSeverityCounts = Nothing
-
     Set mIssueCounts = Nothing
-
     Set mIssueDescriptions = Nothing
-
     Set mIssueActions = Nothing
 
     Set mAffectedProjects = Nothing
-
     Set mAffectedTasks = Nothing
 
-    '----------------------------------------------------------
-    ' RELEASE PROJECT OBJECTS
-    '----------------------------------------------------------
-
     Set mMaster = Nothing
-
     Set mApp = Nothing
-
     Set mFSO = Nothing
 
-    '----------------------------------------------------------
-    ' RELEASE SCHEDULE ARRAYS
-    '----------------------------------------------------------
+    Erase mSnapshot
 
-    Erase mOrigStart
-
-    Erase mOrigFinish
-
-    Erase mOrigDuration
-
-    Erase mOrigActualStart
-
-    Erase mOrigActualFinish
-
-    Erase mOrigPercent
-
-    Erase mOrigConstraint
-
-    Erase mOrigConstraintDate
-
-    Erase mOrigProject
-
-    Erase mOrigUID
-
-    Erase mOrigName
-
-    Erase mOrigPred
-
-    Erase mOrigSucc
-
-    Erase mIsManual
-
-    Erase mIsSummary
-
-    Erase mIsActive
+    mFieldNames = Empty
 
     mSettingsCaptured = False
 
     mRunning = False
 
     '----------------------------------------------------------
-    ' DISPLAY FINAL RESULTS
+    ' DISPLAY RESULTS
     '----------------------------------------------------------
 
     MsgBox FinalMessage, DisplayStyle, _
@@ -4072,5 +4350,5 @@ End Sub
 
 '====================================================================
 ' END OF IMS RESOURCE REMOVAL MACRO
-' VERSION 3.3.0
+' VERSION 3.3.1
 '====================================================================
