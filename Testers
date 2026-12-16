@@ -1,0 +1,6 @@
+? ActiveProject.Subprojects(1).IsLoaded
+? TypeName(ActiveProject.Subprojects(1).IsLoaded)
+? CBool(ActiveProject.Subprojects(1).IsLoaded)
+? Not ActiveProject.Subprojects(1).IsLoaded
+? Not CBool(ActiveProject.Subprojects(1).IsLoaded)
+? CLng(ActiveProject.Subprojects(1).IsLoaded)
