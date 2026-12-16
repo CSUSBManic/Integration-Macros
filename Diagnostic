@@ -1,0 +1,484 @@
+Option Explicit
+
+Public Sub IMS_Subproject_Load_Diagnostic()
+
+    Dim AppObj As Object
+    Dim Master As Object
+    Dim SP As Object
+    Dim SummaryTask As Object
+    Dim P As Object
+    Dim T As Object
+
+    Dim FSO As Object
+    Dim Report As Object
+
+    Dim I As Long
+
+    Dim TotalSubs As Long
+    Dim LoadedCount As Long
+    Dim UnloadedCount As Long
+    Dim UnknownCount As Long
+
+    Dim AccessibleCount As Long
+    Dim MatchedCount As Long
+
+    Dim MasterTaskCount As Long
+    Dim DetailTaskCount As Long
+
+    Dim ChildCount As Long
+    Dim SourceTaskCount As Long
+
+    Dim SubName As String
+    Dim SourcePath As String
+    Dim ReportPath As String
+
+    Dim LinkStatus As String
+    Dim LoadStatus As String
+    Dim ReadOnlyStatus As String
+
+    Dim SummaryAccessible As String
+    Dim ChildrenAccessible As String
+    Dim SourceAccessible As String
+
+    Dim Assessment As String
+
+    Dim E As Long
+    Dim D As String
+
+    Dim Message As String
+
+    On Error GoTo ErrorHandler
+
+    Set AppObj = Application
+
+    Set Master = AppObj.ActiveProject
+
+    Set FSO = CreateObject("Scripting.FileSystemObject")
+
+    ReportPath = FSO.BuildPath( _
+        Environ$("TEMP"), _
+        "IMS_Load_Diagnostic_" & _
+        Format$(Now, "yyyymmdd_hhnnss") & ".tsv")
+
+    Set Report = FSO.CreateTextFile( _
+        ReportPath, False, True)
+
+    TotalSubs = Master.Subprojects.Count
+
+    Report.WriteLine _
+        "Index" & vbTab & _
+        "Subproject" & vbTab & _
+        "LinkToSource" & vbTab & _
+        "IsLoaded" & vbTab & _
+        "ReadOnly" & vbTab & _
+        "Summary Accessible" & vbTab & _
+        "Children Accessible" & vbTab & _
+        "Direct Child Count" & vbTab & _
+        "Source Project Accessible" & vbTab & _
+        "Source Task Count" & vbTab & _
+        "Assessment" & vbTab & _
+        "Source Path"
+
+    Debug.Print String(100, "=")
+
+    Debug.Print "IMS SUBPROJECT LOAD DIAGNOSTIC"
+
+    Debug.Print "Master: " & Master.Name
+
+    Debug.Print "Subprojects: " & TotalSubs
+
+    Debug.Print String(100, "=")
+
+    For I = 1 To TotalSubs
+
+        Set SP = Nothing
+        Set SummaryTask = Nothing
+
+        SubName = "Insertion " & I
+
+        SourcePath = ""
+
+        LinkStatus = "UNKNOWN"
+        LoadStatus = "UNKNOWN"
+        ReadOnlyStatus = "UNKNOWN"
+
+        SummaryAccessible = "NO"
+        ChildrenAccessible = "NO"
+        SourceAccessible = "NO"
+
+        ChildCount = 0
+        SourceTaskCount = 0
+
+        Assessment = ""
+
+        On Error Resume Next
+
+        Err.Clear
+
+        Set SP = Master.Subprojects.Item(I)
+
+        If Not SP Is Nothing Then
+
+            '--------------------------------------------
+            ' CHECK LINK STATUS
+            '--------------------------------------------
+
+            Err.Clear
+
+            LinkStatus = CStr(SP.LinkToSource)
+
+            If Err.Number <> 0 Then
+
+                LinkStatus = "ERROR " & Err.Number
+
+            End If
+
+            '--------------------------------------------
+            ' CHECK LOADING STATUS
+            '--------------------------------------------
+
+            Err.Clear
+
+            LoadStatus = CStr(SP.IsLoaded)
+
+            If Err.Number <> 0 Then
+
+                LoadStatus = "ERROR " & Err.Number
+
+            End If
+
+            Select Case UCase$(LoadStatus)
+
+                Case "TRUE"
+
+                    LoadedCount = LoadedCount + 1
+
+                Case "FALSE"
+
+                    UnloadedCount = UnloadedCount + 1
+
+                Case Else
+
+                    UnknownCount = UnknownCount + 1
+
+            End Select
+
+            '--------------------------------------------
+            ' CHECK READ ONLY STATUS
+            '--------------------------------------------
+
+            Err.Clear
+
+            ReadOnlyStatus = CStr(SP.ReadOnly)
+
+            If Err.Number <> 0 Then
+
+                ReadOnlyStatus = "ERROR " & Err.Number
+
+            End If
+
+            '--------------------------------------------
+            ' CHECK SOURCE PATH
+            '--------------------------------------------
+
+            Err.Clear
+
+            SourcePath = CStr(SP.Path)
+
+            If Err.Number <> 0 Then
+
+                SourcePath = ""
+
+            End If
+
+            '--------------------------------------------
+            ' CHECK INSERTED SUMMARY ACCESSIBILITY
+            '--------------------------------------------
+
+            Err.Clear
+
+            Set SummaryTask = SP.InsertedProjectSummary
+
+            If Not SummaryTask Is Nothing Then
+
+                SummaryAccessible = "YES"
+
+                Err.Clear
+
+                SubName = CStr(SummaryTask.Name)
+
+                '----------------------------------------
+                ' CHECK CHILD ACTIVITY ACCESSIBILITY
+                '----------------------------------------
+
+                Err.Clear
+
+                ChildCount = SummaryTask.OutlineChildren.Count
+
+                E = Err.Number
+
+                If E = 0 Then
+
+                    If ChildCount > 0 Then
+
+                        ChildrenAccessible = "YES"
+
+                        AccessibleCount = AccessibleCount + 1
+
+                    Else
+
+                        ChildrenAccessible = "EMPTY"
+
+                    End If
+
+                Else
+
+                    ChildrenAccessible = "ERROR " & E
+
+                End If
+
+            End If
+
+            '--------------------------------------------
+            ' CHECK OPEN PROJECT ACCESSIBILITY
+            '--------------------------------------------
+
+            For Each P In AppObj.Projects
+
+                Err.Clear
+
+                If Len(SourcePath) > 0 Then
+
+                    If StrComp(CStr(P.FullName), _
+                               SourcePath, _
+                               vbTextCompare) = 0 Then
+
+                        If Err.Number = 0 Then
+
+                            Err.Clear
+
+                            SourceTaskCount = P.Tasks.Count
+
+                            If Err.Number = 0 Then
+
+                                SourceAccessible = "YES"
+
+                                MatchedCount = MatchedCount + 1
+
+                            Else
+
+                                SourceAccessible = _
+                                    "ERROR " & Err.Number
+
+                            End If
+
+                            Exit For
+
+                        End If
+
+                    End If
+
+                End If
+
+            Next P
+
+            '--------------------------------------------
+            ' CLASSIFY RESULTS
+            '--------------------------------------------
+
+            If UCase$(LoadStatus) = "TRUE" Then
+
+                Assessment = "REPORTS LOADED"
+
+            ElseIf ChildrenAccessible = "YES" And _
+                   SourceAccessible = "YES" Then
+
+                Assessment = _
+                    "UNLOADED STATUS WITH ACCESSIBLE DATA"
+
+            ElseIf ChildrenAccessible = "YES" Then
+
+                Assessment = _
+                    "MASTER CHILD DATA ACCESSIBLE"
+
+            ElseIf SourceAccessible = "YES" Then
+
+                Assessment = _
+                    "SOURCE PROJECT ACCESSIBLE"
+
+            Else
+
+                Assessment = _
+                    "ACCESS NOT ESTABLISHED"
+
+            End If
+
+        Else
+
+            UnknownCount = UnknownCount + 1
+
+            Assessment = "INSERTION OBJECT UNAVAILABLE"
+
+        End If
+
+        Err.Clear
+
+        On Error GoTo ErrorHandler
+
+        '-----------------------------------------------
+        ' WRITE RESULTS
+        '-----------------------------------------------
+
+        Report.WriteLine _
+            I & vbTab & _
+            Replace(SubName, vbTab, " ") & vbTab & _
+            LinkStatus & vbTab & _
+            LoadStatus & vbTab & _
+            ReadOnlyStatus & vbTab & _
+            SummaryAccessible & vbTab & _
+            ChildrenAccessible & vbTab & _
+            ChildCount & vbTab & _
+            SourceAccessible & vbTab & _
+            SourceTaskCount & vbTab & _
+            Assessment & vbTab & _
+            SourcePath
+
+        Debug.Print I, _
+                    LoadStatus, _
+                    ChildrenAccessible, _
+                    SourceAccessible, _
+                    ChildCount, _
+                    SubName
+
+    Next I
+
+    '---------------------------------------------------
+    ' COUNT ACTIVITIES ACCESSIBLE THROUGH MASTER
+    '---------------------------------------------------
+
+    For Each T In Master.Tasks
+
+        If Not T Is Nothing Then
+
+            MasterTaskCount = MasterTaskCount + 1
+
+            If Not T.Summary Then
+
+                If Not T.ExternalTask Then
+
+                    DetailTaskCount = DetailTaskCount + 1
+
+                End If
+
+            End If
+
+        End If
+
+    Next T
+
+    '---------------------------------------------------
+    ' WRITE SUMMARY
+    '---------------------------------------------------
+
+    Report.WriteLine ""
+
+    Report.WriteLine "DIAGNOSTIC SUMMARY"
+
+    Report.WriteLine _
+        "Subprojects" & vbTab & TotalSubs
+
+    Report.WriteLine _
+        "Reports loaded" & vbTab & LoadedCount
+
+    Report.WriteLine _
+        "Reports unloaded" & vbTab & UnloadedCount
+
+    Report.WriteLine _
+        "Unknown load status" & vbTab & UnknownCount
+
+    Report.WriteLine _
+        "Accessible children" & vbTab & AccessibleCount
+
+    Report.WriteLine _
+        "Matched source projects" & vbTab & MatchedCount
+
+    Report.WriteLine _
+        "Master task count" & vbTab & MasterTaskCount
+
+    Report.WriteLine _
+        "Detail task count" & vbTab & DetailTaskCount
+
+    Report.WriteLine _
+        "Open project count" & vbTab & _
+        AppObj.Projects.Count
+
+    Report.Close
+
+    Set Report = Nothing
+
+    '---------------------------------------------------
+    ' DISPLAY DASHBOARD
+    '---------------------------------------------------
+
+    Message = "IMS SUBPROJECT LOAD DIAGNOSTIC"
+
+    Message = Message & vbCrLf & vbCrLf
+
+    Message = Message & _
+        "Total subprojects: " & TotalSubs & vbCrLf
+
+    Message = Message & _
+        "Reports loaded: " & LoadedCount & vbCrLf
+
+    Message = Message & _
+        "Reports unloaded: " & UnloadedCount & vbCrLf
+
+    Message = Message & _
+        "Unknown status: " & UnknownCount & vbCrLf
+
+    Message = Message & vbCrLf
+
+    Message = Message & _
+        "Accessible child structures: " & _
+        AccessibleCount & vbCrLf
+
+    Message = Message & _
+        "Matched source projects: " & _
+        MatchedCount & vbCrLf
+
+    Message = Message & _
+        "Open project count: " & _
+        AppObj.Projects.Count & vbCrLf
+
+    Message = Message & vbCrLf
+
+    Message = Message & _
+        "Master activities: " & _
+        Format$(MasterTaskCount, "#,##0") & vbCrLf
+
+    Message = Message & _
+        "Detail activities: " & _
+        Format$(DetailTaskCount, "#,##0") & vbCrLf
+
+    Message = Message & vbCrLf & _
+        "Report:" & vbCrLf & ReportPath
+
+    MsgBox Message, vbInformation, _
+           "IMS Load Diagnostic"
+
+    Exit Sub
+
+ErrorHandler:
+
+    D = Err.Description
+
+    E = Err.Number
+
+    On Error Resume Next
+
+    If Not Report Is Nothing Then Report.Close
+
+    MsgBox "Diagnostic error: " & E & vbCrLf & D, _
+           vbCritical, "IMS Load Diagnostic"
+
+End Sub
